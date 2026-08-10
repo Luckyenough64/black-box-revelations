@@ -168,7 +168,7 @@ def _build_cox_pipeline(
     statuses = work["_event"].to_numpy(dtype=int)
     ties = _cox_ties_diagnostic(durations, statuses)
     fit = _fit_cox_partial_likelihood(durations, statuses, x)
-    ph = _cox_ph_diagnostic(durations, statuses, fit.get("schoenfeld_residuals"), covariates)
+    ph = _cox_ph_diagnostic(durations, statuses, fit.get("schoenfeld_residuals"), covariates, x)
     unstable = (
         not fit["converged"]
         or not np.isfinite(fit["beta"]).all()
@@ -332,6 +332,7 @@ def _cox_ph_diagnostic(
     statuses: np.ndarray,
     residual_rows: list[tuple[float, np.ndarray]] | None,
     covariates: list[str],
+    x: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Ищет временной тренд остатков Шёнфельда как приближённый PH-тест."""
     if not residual_rows or int(statuses.sum()) < 20:
@@ -347,10 +348,57 @@ def _cox_ph_diagnostic(
         decision = "failed" if abs(correlation) >= 0.3 else "warning" if abs(correlation) >= 0.2 else "ok"
         failed = failed or decision == "failed"
         rows.append({"covariate": name, "time_residual_correlation": _round_float(correlation), "decision": decision})
+    event_time_separation = _cox_event_time_separation_diagnostic(durations, statuses, x, covariates)
+    failed = failed or event_time_separation["decision"] == "failed"
     return {
         "calculated": True,
         "max_abs_time_residual_correlation": _round_float(max(abs(float(row["time_residual_correlation"])) for row in rows)),
         "threshold": 0.3,
+        "decision": "failed" if failed else "ok",
+        "rows": rows,
+        "event_time_separation": event_time_separation,
+    }
+
+
+def _cox_event_time_separation_diagnostic(
+    durations: np.ndarray,
+    statuses: np.ndarray,
+    x: np.ndarray | None,
+    covariates: list[str],
+) -> dict[str, Any]:
+    """Ловит грубое разделение event-times по ковариате как PH safety-stop."""
+    if x is None or x.size == 0:
+        return {"calculated": False, "decision": "insufficient", "rows": []}
+    event_mask = statuses == 1
+    event_times = durations[event_mask]
+    if event_times.size < 20:
+        return {"calculated": False, "decision": "insufficient", "rows": []}
+    log_times = np.log(event_times.astype(float))
+    event_x = x[event_mask]
+    rows: list[dict[str, Any]] = []
+    failed = False
+    for index, name in enumerate(covariates):
+        values = event_x[:, index]
+        if float(values.std()) == 0:
+            correlation = 0.0
+        else:
+            correlation = float(np.corrcoef(log_times, values)[0, 1])
+        correlation = 0.0 if not np.isfinite(correlation) else correlation
+        decision = "failed" if abs(correlation) >= 0.75 else "warning" if abs(correlation) >= 0.6 else "ok"
+        failed = failed or decision == "failed"
+        rows.append(
+            {
+                "covariate": name,
+                "event_time_covariate_correlation": _round_float(correlation),
+                "decision": decision,
+            }
+        )
+    return {
+        "calculated": True,
+        "max_abs_event_time_covariate_correlation": _round_float(
+            max(abs(float(row["event_time_covariate_correlation"])) for row in rows)
+        ),
+        "threshold": 0.75,
         "decision": "failed" if failed else "ok",
         "rows": rows,
     }

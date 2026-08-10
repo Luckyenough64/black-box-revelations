@@ -7,10 +7,14 @@ import json
 import re
 import subprocess
 import sys
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - ветка нужна для Python 3.10.
+    import tomli as tomllib
 
 import black_box_revelations as bbr
 from agent_validation import write_agent_validation_report

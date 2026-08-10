@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
 import black_box_revelations as bbr
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - ветка нужна для Python 3.10.
+    import tomli as tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
