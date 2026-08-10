@@ -1,0 +1,155 @@
+"""LLM-провайдеры и prompt-контракт для Black Box Revelations."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+class LLMProvider(Protocol):
+    """Минимальный контракт LLM-провайдера для семантического обогащения отчёта."""
+
+    provider_name: str
+
+    def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
+        """Возвращает JSON-совместимый словарь по готовому prompt."""
+
+
+@dataclass
+class OpenAICompatibleProvider:
+    """Провайдер для OpenAI SDK и совместимых gateway."""
+
+    api_key: str
+    model: str
+    base_url: str | None = None
+    provider_name: str = "openai_compatible"
+
+    def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
+        try:
+            from openai import OpenAI
+        except ImportError:
+            return {
+                "provider": self.provider_name,
+                "error": "Пакет openai не установлен. Установи его или вызови функцию без LLM.",
+                "insights": [],
+            }
+
+        try:
+            client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            response = client.responses.create(model=self.model, input=prompt)
+            raw_text = response.output_text
+        except Exception as exc:
+            return {
+                "provider": self.provider_name,
+                "error": f"LLM-вызов не удался: {exc}",
+                "insights": [],
+            }
+        parsed = parse_llm_json_response(raw_text)
+        parsed.setdefault("provider", self.provider_name)
+        parsed.setdefault("model", self.model)
+        return parsed
+
+
+@dataclass
+class StaticLLMProvider:
+    """Детерминированный provider для тестов, ноутбуков и демо без сетевого вызова."""
+
+    payload: dict[str, Any]
+    provider_name: str = "static"
+    calls: list[dict[str, str]] = field(default_factory=list)
+
+    def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
+        self.calls.append({"prompt": prompt, "schema_name": schema_name})
+        result = copy.deepcopy(self.payload)
+        result.setdefault("provider", self.provider_name)
+        return result
+
+
+def build_dataframe_markup_prompt(
+    *,
+    profile: dict[str, Any],
+    roles: dict[str, list[str]],
+    associations: list[dict[str, Any]],
+) -> str:
+    """Собирает prompt без сырых строк датафрейма: только профиль, роли и агрегаты."""
+    prompt_payload = {
+        "dataset": {
+            "rows": profile["rows"],
+            "columns": profile["columns"],
+            "warnings": profile["warnings"],
+        },
+        "user_context": {
+            key: value
+            for key, value in (profile.get("context_hints") or {}).items()
+            if value not in (None, "", [], ())
+            and key
+            in {
+                "study_brief",
+                "research_goal",
+                "grain",
+                "analysis_mode",
+                "primary_method",
+                "primary_estimator",
+                "exclusion_rule",
+                "interference_assumption",
+            }
+        },
+        "columns": profile["column_cards"],
+        "auto_roles": roles,
+        "top_associations": associations[:8],
+    }
+    return (
+        "Ты анализируешь агрегированное описание датафрейма, а не сырые строки.\n"
+        "Задача: разметить смысл колонок и дать короткий, практичный отчет.\n"
+        "Данные похожи на продуктовую/операционную аналитику. Не выдавай корреляции за причинность.\n"
+        "Верни строго JSON с ключами:\n"
+        "{\n"
+        '  "column_markup": [{"name": "...", "role": "entity|time|metric|outcome|treatment|control|ignore", "meaning": "..."}],\n'
+        '  "research_questions": [{"question": "исследовательский вопрос простыми словами", "business_value": "что даст бизнесу", "evidence_seen": "какой агрегированный сигнал, роль колонок или диагностика навели на вопрос; не цитируй сырые строки", "method": "OLS|Logistic Regression|Poisson Regression|Kaplan-Meier|Cox PH|Difference in Differences|Interrupted Time Series|Propensity Score Matching|IPTW|DML|Doubly Robust|IV|RD|Synthetic Control|Control Chart|Anomaly Detection|Descriptive EDA", "outcome": "имя колонки или null", "treatment": "имя колонки или null", "time": "имя колонки или null", "entity": "имя колонки или null", "needed_columns": ["колонки, которые уже есть"], "missing_data_needed": ["какие данные нужно собрать или подтвердить"]}],\n'
+        '  "insights": [{"title": "...", "body": "...", "caution": "..."}],\n'
+        '  "method_cards": [{"method": "...", "example": "что с чем сравнить/смоделировать", "why": "зачем метод", "what_it_gives": "что получим", "limitations": "ограничения", "pre_checks": ["что проверить до старта"]}],\n'
+        '  "recommended_next_steps": ["..."]\n'
+        "}\n"
+        "Ограничения: максимум 8 research_questions, максимум 5 insights и максимум 5 method_cards. "
+        "Research_questions должны быть смелыми, но честными: если для KM/Cox нет цензурирования, для DiD нет даты вмешательства, для OLS не хватает контролей или для causal-дизайна нужна внешняя дата, запиши это в missing_data_needed. "
+        "В evidence_seen объясняй только наблюдение из агрегированного профиля, названий колонок, ролей или диагностик; не раскрывай сырые строки и не пиши длинную chain-of-thought. "
+        "В outcome/treatment/time/entity указывай только точные имена колонок из данных или null. "
+        "Для method_cards выбирай только реально применимые методы из данных. "
+        "Пиши коротко и конкретно по колонкам. Не возвращай markdown, только JSON.\n\n"
+        f"Описание датафрейма:\n{json.dumps(prompt_payload, ensure_ascii=False)}"
+    )
+
+
+def parse_llm_json_response(raw_text: str) -> dict[str, Any]:
+    """Парсит JSON-ответ LLM и возвращает диагностический объект при невалидном JSON."""
+    json_text = extract_json(raw_text)
+    try:
+        parsed = json.loads(json_text)
+        parsed["raw_text"] = raw_text
+        return parsed
+    except json.JSONDecodeError:
+        return {
+            "raw_text": raw_text,
+            "insights": [
+                {
+                    "title": "Модель вернула не-JSON ответ",
+                    "body": raw_text[:1200],
+                    "caution": "Можно усилить prompt или распарсить ответ отдельно.",
+                }
+            ],
+        }
+
+
+def extract_json(raw_text: str) -> str:
+    """Достаёт JSON-объект из чистого текста или markdown-fence."""
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_text, re.S)
+    if fenced:
+        return fenced.group(1)
+    start = raw_text.find("{")
+    end = raw_text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return raw_text[start : end + 1]
+    return raw_text

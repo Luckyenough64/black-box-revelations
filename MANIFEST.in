@@ -1,0 +1,28 @@
+include README.md
+include LICENSE
+include SECURITY.md
+include RELEASE_CHECKLIST.md
+include CHANGELOG.md
+include CONTRIBUTING.md
+include AGENTIC_ARCHITECTURE.md
+include DATA_SHAPE_EXAMPLES.md
+include INDEPENDENT_REVIEW_PASS.md
+include GITHUB_PUBLICATION_NOTE_RU.md
+include ALGORITHM_SPECIFICATION.md
+include DATA_FLOW.md
+include RELIABILITY_ROADMAP.md
+include ARCHITECTURE_ROADMAP.md
+include SYSTEM_DESIGN_REVIEW.md
+recursive-include docs/assets *.svg
+
+global-exclude __pycache__
+global-exclude *.py[cod]
+global-exclude .DS_Store
+
+prune outputs
+prune work
+prune .agents
+prune .codex
+prune .claude
+prune .pytest_cache
+prune htmlcov

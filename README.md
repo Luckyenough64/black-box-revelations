@@ -1,0 +1,262 @@
+# Black Box Revelations
+
+[![CI](https://github.com/Luckyenough64/black-box-revelations/actions/workflows/ci.yml/badge.svg)](https://github.com/Luckyenough64/black-box-revelations/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+[![License](https://img.shields.io/github/license/Luckyenough64/black-box-revelations)](LICENSE)
+
+Black Box Revelations - Python-библиотека для первичного исследовательского навигатора по датафрейму.
+
+Идея простая: пользователь передает `pandas.DataFrame`, а библиотека профилирует данные, ищет возможные исследовательские вопросы, проверяет применимость статистических и причинных методов, строит HTML-отчет и явно отделяет то, что можно посчитать, от того, что пока нельзя интерпретировать как доказательство.
+
+![Превью HTML-отчета](docs/assets/report-preview.svg)
+
+## TL;DR
+
+Black Box Revelations - safety-first research navigator для `pandas.DataFrame`.
+
+Он не "открывает причинную истину". Вместо этого он:
+
+1. профилирует датафрейм;
+2. предлагает проверяемые исследовательские маршруты;
+3. проверяет, какие методы применимы к текущей форме данных;
+4. блокирует небезопасные статистические и причинные выводы;
+5. генерирует standalone HTML-отчет с ограничениями интерпретации.
+
+## Статус проекта
+
+Текущий статус: experimental pre-release / research prototype.
+
+Black Box Revelations не является causal oracle, AutoML-системой или заменой аналитика.
+Библиотека помогает увидеть проверяемые исследовательские маршруты, ограничения методов
+и недостающие данные, но финальная интерпретация остается ответственностью исследователя.
+
+## Что делает библиотека
+
+- строит безопасный профиль датафрейма без отправки сырых строк в LLM;
+- определяет возможные роли колонок: метрики, воздействия, время, сущности, контроли;
+- формирует исследовательские вопросы с LLM или без нее;
+- проверяет применимость A/B, OLS, Logistic, Poisson, DiD/TWFE, PSM/IPTW, DML, Doubly Robust, IV, RD, ITS, Synthetic Control, Kaplan-Meier и Cox PH;
+- блокирует методологически опасные выводы через единый publication contract;
+- генерирует standalone HTML-отчет для Jupyter или браузера;
+- объясняет, что увидела LLM, что она предложила и что разрешила матрица безопасности.
+
+## Установка
+
+Локально из папки проекта:
+
+```bash
+pip install -e .
+```
+
+С LLM-поддержкой через OpenAI-compatible SDK:
+
+```bash
+pip install -e ".[llm]"
+```
+
+Для разработки:
+
+```bash
+pip install -e ".[dev]"
+```
+
+## Быстрый старт
+
+```python
+from black_box_revelations import reveal_dataframe
+
+report = reveal_dataframe(
+    df,
+    html_path="black_box_revelations_report.html",
+)
+
+print(report["text"])
+report["html"]
+report["research_pipelines"]
+```
+
+## LLM через OpenAI-compatible gateway
+
+Legacy-вариант:
+
+```python
+from black_box_revelations import reveal_dataframe
+
+report = reveal_dataframe(
+    df,
+    api_token="YOUR_TOKEN",
+    llm_gateway="https://your-gateway.example/api/",
+    model="your-model-name",
+    html_path="black_box_revelations_report.html",
+)
+```
+
+Provider-вариант:
+
+```python
+from black_box_revelations import reveal_dataframe
+from black_box_revelations_llm import OpenAICompatibleProvider
+
+provider = OpenAICompatibleProvider(
+    api_key="YOUR_TOKEN",
+    base_url="https://your-gateway.example/api/",
+    model="your-model-name",
+)
+
+report = reveal_dataframe(df, llm_provider=provider)
+```
+
+Сырые строки датафрейма в LLM не отправляются. Prompt строится из агрегированного профиля, названий колонок, диагностик и ограниченного списка агрегированных связей.
+
+## Подсказки по колонкам и контексту
+
+Библиотека может работать только с датафреймом, но качество постановок растет, если передать описания колонок:
+
+```python
+report = reveal_dataframe(
+    df,
+    column_descriptions={
+        "user_id": "идентификатор пользователя",
+        "created_at": "дата события",
+        "conversion": "факт целевого действия",
+        "experiment_group": "группа A/B-теста",
+    },
+)
+```
+
+`column_descriptions` лучше использовать для смысла конкретных колонок. Если нужно
+описать весь датасет своими словами, передайте свободные вводные в `research_context`:
+
+```python
+report = reveal_dataframe(
+    df,
+    column_descriptions={
+        "ozon_id": "идентификатор клиента; 0 означает неавторизованного пользователя",
+        "auth_channel": "канал авторизации: sms, push, email, qr и так далее",
+        "success": "успешно ли завершилась авторизация",
+    },
+    research_context={
+        "study_brief": "Данные про надежность и экономику авторизации пользователей.",
+        "research_goal": "Найти гипотезы про падение успешности, стоимость каналов и риски для UX.",
+        "grain": "одна строка на попытку авторизации",
+    },
+)
+```
+
+`research_context` — строгий словарь. Неизвестные ключи отклоняются, чтобы опечатка
+не меняла выводы молча. Контекст помогает навигатору, но не отключает safety-проверки.
+
+Основные поля `research_context`:
+
+| Поле | Когда заполнять |
+| --- | --- |
+| `study_brief` | Свободное описание датасета и предметной области. |
+| `research_goal` | Что вы хотите понять или проверить. |
+| `grain` | Что означает одна строка: пользователь-день, сессия, заказ, SKU-день, экспериментальная единица. |
+| `outcome` | Главная метрика или событие, которое хочется объяснить. Должна быть колонкой датафрейма. |
+| `treatment` | Воздействие, группа, флаг, канал или фактор сравнения. Должен быть колонкой датафрейма. |
+| `entity` | Сущность для панели или кластеризации: пользователь, клиент, разработчик, SKU. |
+| `time` | Временная колонка для DiD, ITS, Synthetic Control, trend checks. |
+| `controls` | Список колонок-контролей, если вы заранее знаете корректные факторы до воздействия. |
+| `duration`, `event` | Для Kaplan-Meier/Cox: длительность наблюдения и бинарный факт события. |
+| `instrument` | Для IV: заранее известный инструмент. Не делает IV валидным сам по себе. |
+| `running_variable` | Для RD: forcing/running variable вокруг порога. |
+| `intervention` | Для DiD/ITS/Synthetic Control: дата, флаг или колонка события/релиза. |
+| `randomization_unit` | Для A/B: единица рандомизации, например `user_id`. |
+| `planned_treatment_share` | Для A/B/SRM: заранее ожидаемая доля treatment-группы, например `0.5`. |
+| `primary_method`, `primary_estimator` | Для подтверждающего анализа: заранее выбранный метод и оцениватель. |
+| `secondary_metrics`, `guardrail_metrics` | Для A/B и множественных проверок: вторичные и защитные метрики. |
+| `alpha`, `target_power` | Уровень значимости и целевая мощность для расчётов и аудита. |
+| `analysis_looks`, `sequential_method`, `observed_information_fractions`, `observed_p_values` | Если эксперимент смотрели несколько раз по ходу накопления данных. |
+| `exposure_column`, `exclusion_rule`, `interference_assumption` | Для A/B-аудита exposure, исключений и интерференции. |
+| `cuped_baseline`, `cuped_mode` | Для CUPED: заранее заданная baseline-метрика и режим `auto`, `predeclared` или `crossfit`. |
+| `debug_llm_raw_response` | Локальная отладка LLM-парсинга. По умолчанию `False`; сырой ответ LLM не попадает в публичный report payload и HTML. |
+| `analysis_mode` | `exploratory` для поиска гипотез или `confirmatory` для заранее заданной проверки. |
+
+Для подтверждающего анализа можно передать `research_context`:
+
+```python
+report = reveal_dataframe(
+    df,
+    research_context={
+        "analysis_mode": "confirmatory",
+        "primary_method": "A/B Test",
+        "primary_estimator": "unadjusted_difference",
+        "outcome": "conversion",
+        "treatment": "experiment_group",
+        "randomization_unit": "user_id",
+        "planned_treatment_share": 0.5,
+        "alpha": 0.05,
+    },
+)
+```
+
+Контекст помогает навигатору, но не отключает проверки безопасности.
+
+## Как читать результат
+
+Главный принцип: отчет не превращает корреляцию в причинный эффект.
+
+- `ready` означает, что пайплайн прошел минимальные проверки для ограниченной интерпретации.
+- `draft` означает, что метод можно рассматривать как черновой исследовательский маршрут.
+- `blocked` означает, что навигатор остановил публикацию результата и объяснил, какие данные или предпосылки нужны дальше.
+
+В блоке «Матрица безопасности методов» у каждого метода есть подсказка «Какой датафрейм нужен».
+Она отвечает на практический вопрос: какой уровень строки, какие поля и какие подтверждения
+нужны, чтобы метод перестал быть просто названием и стал проверяемым исследовательским
+маршрутом. В Python-словаре это лежит в `report["method_safety_matrix"][*]["data_needed"]`.
+
+Для обучения и подготовки данных есть готовые маленькие шаблоны:
+
+```python
+from data_shape_examples import available_data_shape_examples, make_example_dataframe
+
+print(available_data_shape_examples())
+df_ab = make_example_dataframe("ab_test")
+df_did = make_example_dataframe("difference_in_differences")
+```
+
+Даже если метод рассчитан, итоговая строка с эффектом проходит через publication contract. Если контракт запрещает публикацию, отчет должен показывать причину остановки, а не красивый, но опасный коэффициент.
+
+## Документация
+
+- [ALGORITHM_SPECIFICATION.md](ALGORITHM_SPECIFICATION.md) - подробная логика алгоритма, методологические ограничения и визуальная карта полного flow.
+- [AGENTIC_ARCHITECTURE.md](AGENTIC_ARCHITECTURE.md) - границы LLM/agent слоя, traces и validation harness.
+- [DATA_SHAPE_EXAMPLES.md](DATA_SHAPE_EXAMPLES.md) - примеры формы датафреймов для основных методов.
+- [DATA_FLOW.md](DATA_FLOW.md) - поток данных от датафрейма до отчета.
+- [RELIABILITY_ROADMAP.md](RELIABILITY_ROADMAP.md) - надежность, блокировки и план усиления.
+- [ARCHITECTURE_ROADMAP.md](ARCHITECTURE_ROADMAP.md) - план распила монолита.
+- [SECURITY.md](SECURITY.md) - политика безопасности и приватности.
+- [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) - критерии около-релизного состояния.
+- [INDEPENDENT_REVIEW_PASS.md](INDEPENDENT_REVIEW_PASS.md) - независимый pre-release review-pass.
+- [GITHUB_PUBLICATION_NOTE_RU.md](GITHUB_PUBLICATION_NOTE_RU.md) - русская заметка для публикации на GitHub.
+- [CHANGELOG.md](CHANGELOG.md) - история изменений.
+- [CONTRIBUTING.md](CONTRIBUTING.md) - правила contribution и контракт нового метода.
+
+## Тесты
+
+```bash
+python -m pytest tests -q
+```
+
+На Windows в текущем рабочем окружении использовался Anaconda Python:
+
+```powershell
+C:\Python\anaconda3\python.exe -m pytest tests -q
+```
+
+Быстрая релизная проверка упаковки, документации и security-инвариантов:
+
+```bash
+python release_harness.py
+```
+
+Полный релизный прогон с тестами и validation harness:
+
+```bash
+python release_harness.py --tests --method-validation --report-validation
+```
+
+## Статус
+
+Проект находится в MVP/pre-release состоянии. Он уже умеет строить полезные исследовательские отчеты, но не является автоматическим доказательством причинности. Его задача - ускорять путь аналитика к хорошей постановке, показывать риски и не давать уверенно публиковать методологически слабые выводы.

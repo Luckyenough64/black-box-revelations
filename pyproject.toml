@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "black-box-revelations"
+version = "0.1.0"
+description = "Python-first dataframe research navigator with strict statistical and causal feasibility checks."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "pandas>=2.0",
+    "numpy>=1.23",
+]
+
+[project.optional-dependencies]
+llm = [
+    "openai>=1.0",
+]
+stats = [
+    "scipy>=1.10",
+]
+dev = [
+    "pytest>=8.0",
+    "openai>=1.0",
+    "scipy>=1.10",
+]
+
+[tool.setuptools]
+py-modules = [
+    "ab_validation",
+    "agent_validation",
+    "black_box_revelations",
+    "black_box_revelations_ab",
+    "black_box_revelations_causal_common",
+    "black_box_revelations_causal_designs",
+    "black_box_revelations_common",
+    "black_box_revelations_contracts",
+    "black_box_revelations_did",
+    "black_box_revelations_governance",
+    "black_box_revelations_llm",
+    "black_box_revelations_methods",
+    "black_box_revelations_pipeline_contracts",
+    "black_box_revelations_planning",
+    "black_box_revelations_profile",
+    "black_box_revelations_propensity",
+    "black_box_revelations_regression",
+    "black_box_revelations_reporting",
+    "black_box_revelations_reporting_components",
+    "black_box_revelations_reporting_glossary",
+    "black_box_revelations_reporting_styles",
+    "black_box_revelations_safety",
+    "black_box_revelations_semantics",
+    "black_box_revelations_stats",
+    "black_box_revelations_survival",
+    "black_box_revelations_table_ops",
+    "data_shape_examples",
+    "ideal_research_scenarios",
+    "release_harness",
+    "validation_harness",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

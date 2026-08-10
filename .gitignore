@@ -1,0 +1,30 @@
+__pycache__/
+*.py[cod]
+.bbr-git/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Локальные секреты и окружения
+.env
+.env.*
+AGENTS.md
+.agents/
+.claude/
+.codex/
+
+# Приватные данные, ноутбуки и локальные лабораторные артефакты
+data/
+notebooks/
+*.ipynb
+outputs/
+work/
+
+# Сгенерированные HTML-отчеты могут содержать чувствительные агрегаты
+*.html
+black_box_revelations_report*.html

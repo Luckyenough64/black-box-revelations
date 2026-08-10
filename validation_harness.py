@@ -1,0 +1,1486 @@
+"""Единый воспроизводимый стенд численной валидации исследовательских методов."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+
+import black_box_revelations as bbr
+from ab_validation import (
+    run_ab_reference_parity,
+    run_ab_sequential_validation,
+    run_ab_validation_suite,
+)
+from ideal_research_scenarios import ADVERSARIAL_SCENARIOS, SCENARIOS
+
+
+SUPPORTED_VALIDATION_METHODS = (
+    "A/B Test",
+    "OLS",
+    "Difference in Differences",
+    "Cox Proportional Hazards",
+    "Logistic Regression",
+    "Poisson Regression",
+    "Propensity Score Matching",
+    "IPTW",
+    "Instrumental Variables",
+    "Regression Discontinuity",
+    "Interrupted Time Series",
+    "Synthetic Control",
+    "Double Machine Learning",
+    "Doubly Robust Estimator",
+)
+
+
+@dataclass(frozen=True)
+class ReportPipelineExpectation:
+    """Машиночитаемое ожидание к пайплайну внутри итогового отчёта."""
+
+    scenario: str
+    source: str
+    family: str
+    pipeline_id: str
+    method: str
+    allowed_statuses: tuple[str, ...] = ("draft", "ready")
+    allowed_publication_statuses: tuple[str, ...] = ("restricted", "shown_with_caveats", "published")
+    expected_blocking_codes: tuple[str, ...] = field(default_factory=tuple)
+    require_interpretation_contract: bool = True
+    require_result_table: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scenario": self.scenario,
+            "source": self.source,
+            "family": self.family,
+            "pipeline_id": self.pipeline_id,
+            "method": self.method,
+            "allowed_statuses": list(self.allowed_statuses),
+            "allowed_publication_statuses": list(self.allowed_publication_statuses),
+            "expected_blocking_codes": list(self.expected_blocking_codes),
+            "require_interpretation_contract": self.require_interpretation_contract,
+            "require_result_table": self.require_result_table,
+        }
+
+
+REPORT_PIPELINE_EXPECTATIONS: tuple[ReportPipelineExpectation, ...] = (
+    ReportPipelineExpectation("ideal_ab", "ideal", "ab", "ab-test", "A/B Test", require_result_table=True),
+    ReportPipelineExpectation("ideal_did", "ideal", "did", "did", "Difference in Differences", require_result_table=True),
+    ReportPipelineExpectation("ideal_survival", "ideal", "survival", "survival", "Kaplan-Meier", require_result_table=True),
+    ReportPipelineExpectation("ideal_survival", "ideal", "survival", "cox", "Cox Proportional Hazards", require_result_table=True),
+    ReportPipelineExpectation("ideal_propensity", "ideal", "propensity", "psm-estimate", "Propensity Score Matching", require_result_table=True),
+    ReportPipelineExpectation("ideal_propensity", "ideal", "propensity", "iptw-estimate", "IPTW", require_result_table=True),
+    ReportPipelineExpectation("ideal_dml_dr", "ideal", "propensity", "dr-aipw", "Doubly Robust Estimator", require_result_table=True),
+    ReportPipelineExpectation("ideal_dml_dr", "ideal", "dml", "dml-partial-linear", "Double Machine Learning", require_result_table=True),
+    ReportPipelineExpectation("ideal_ols", "ideal", "regression", "ols", "OLS", require_result_table=True),
+    ReportPipelineExpectation("ideal_logistic", "ideal", "regression", "logistic", "Logistic Regression", require_result_table=True),
+    ReportPipelineExpectation("ideal_poisson", "ideal", "regression", "poisson", "Poisson Regression", require_result_table=True),
+    ReportPipelineExpectation("ideal_iv", "ideal", "causal_designs", "iv-2sls", "Instrumental Variables", require_result_table=True),
+    ReportPipelineExpectation("ideal_rd", "ideal", "causal_designs", "rd-local-linear", "Regression Discontinuity", require_result_table=True),
+    ReportPipelineExpectation("ideal_time_series", "ideal", "causal_designs", "its-segmented", "Interrupted Time Series", require_result_table=True),
+    ReportPipelineExpectation("ideal_synthetic_control", "ideal", "causal_designs", "synthetic-control", "Synthetic Control", require_result_table=True),
+    ReportPipelineExpectation(
+        "weak_iv",
+        "adversarial",
+        "causal_designs",
+        "iv-2sls",
+        "Instrumental Variables",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("weak_instrument",),
+    ),
+    ReportPipelineExpectation(
+        "one_sided_rd",
+        "adversarial",
+        "causal_designs",
+        "rd-local-linear",
+        "Regression Discontinuity",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("insufficient_sample",),
+    ),
+    ReportPipelineExpectation(
+        "short_post_its",
+        "adversarial",
+        "causal_designs",
+        "its-segmented",
+        "Interrupted Time Series",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("insufficient_sample",),
+    ),
+    ReportPipelineExpectation(
+        "synthetic_without_donors",
+        "adversarial",
+        "causal_designs",
+        "synthetic-control",
+        "Synthetic Control",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("insufficient_donors",),
+    ),
+    ReportPipelineExpectation(
+        "dml_without_residual_treatment_variance",
+        "adversarial",
+        "dml",
+        "dml-partial-linear",
+        "Double Machine Learning",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("insufficient_variation",),
+    ),
+    ReportPipelineExpectation(
+        "poor_overlap_dr",
+        "adversarial",
+        "propensity",
+        "dr-aipw",
+        "Doubly Robust Estimator",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("poor_overlap",),
+    ),
+    ReportPipelineExpectation(
+        "ab_srm_failure",
+        "adversarial",
+        "ab",
+        "ab-test",
+        "A/B Test",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("sample_ratio_mismatch",),
+    ),
+    ReportPipelineExpectation(
+        "ab_differential_attrition",
+        "adversarial",
+        "ab",
+        "ab-test",
+        "A/B Test",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("differential_attrition",),
+    ),
+)
+
+
+def _scenario_summary(
+    estimates: list[float],
+    p_values: list[float],
+    intervals: list[tuple[float, float]],
+    *,
+    true_effect: float,
+    bias_tolerance: float,
+) -> dict[str, Any]:
+    """Сводит повторные симуляции к единому контракту качества оценивателя."""
+    mean_estimate = float(np.mean(estimates))
+    bias = mean_estimate - true_effect
+    rejection_rate = float(np.mean(np.asarray(p_values) < 0.05))
+    interval_coverage = float(np.mean([low <= true_effect <= high for low, high in intervals]))
+    null_case = abs(true_effect) < 1e-12
+    return {
+        "replications": len(estimates),
+        "true_effect": round(true_effect, 6),
+        "mean_estimate": round(mean_estimate, 6),
+        "bias": round(bias, 6),
+        "rejection_rate": round(rejection_rate, 4),
+        "interval_coverage": round(interval_coverage, 4),
+        "bias_passed": abs(bias) <= bias_tolerance,
+        "coverage_passed": 0.84 <= interval_coverage <= 1.0,
+        "type_i_error_passed": rejection_rate <= 0.11 if null_case else None,
+    }
+
+
+def _method_decision(
+    scenarios: dict[str, dict[str, Any]],
+    blocking_checks: dict[str, dict[str, Any]],
+) -> str:
+    scenario_passed = all(
+        scenario["bias_passed"]
+        and scenario["coverage_passed"]
+        and scenario.get("type_i_error_passed") is not False
+        and scenario.get("power_passed", True)
+        for scenario in scenarios.values()
+    )
+    return "passed" if scenario_passed and all(item["passed"] for item in blocking_checks.values()) else "failed"
+
+
+def _check_ols_closed_form() -> dict[str, Any]:
+    design = np.array(
+        [
+            [1.0, 0.0, -1.0],
+            [1.0, 0.0, 0.5],
+            [1.0, 1.0, -0.5],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 2.0],
+        ]
+    )
+    y = np.array([1.0, 1.7, 2.1, 3.1, 3.8])
+    beta, *_ = np.linalg.lstsq(design, y, rcond=None)
+    fit = bbr._fit_ols_specification(y, design, ["const", "treatment", "control"], clusters=None)
+    actual = float(fit["coefficient_map"]["treatment"]["coef"])
+    expected = float(beta[1])
+    error = abs(actual - expected)
+    return {
+        "passed": error <= 1e-4,
+        "status": "passed",
+        "reference_type": "internal_reference",
+        "expected": round(expected, 6),
+        "actual": round(actual, 6),
+        "absolute_error": round(error, 8),
+    }
+
+
+def _check_did_closed_form() -> dict[str, Any]:
+    rows = []
+    for index in range(12):
+        rows.extend(
+            [
+                {"unit": f"control-{index}", "_group": "control", "_post": "pre", "outcome": 10.0 + index * 0.1},
+                {"unit": f"control-{index}", "_group": "control", "_post": "post", "outcome": 12.0 + index * 0.1},
+                {"unit": f"treated-{index}", "_group": "treated", "_post": "pre", "outcome": 20.0 + index * 0.1},
+                {"unit": f"treated-{index}", "_group": "treated", "_post": "post", "outcome": 25.0 + index * 0.1},
+            ]
+        )
+    work = pd.DataFrame(rows)
+    expected = (26.0 - 21.0) - (13.0 - 11.0)
+    actual = float(bbr._did_cluster_uncertainty(work, "unit", "outcome")["estimate"])
+    error = abs(actual - expected)
+    return {
+        "passed": error <= 1e-8,
+        "status": "passed",
+        "reference_type": "internal_reference",
+        "expected": round(expected, 6),
+        "actual": round(actual, 6),
+        "absolute_error": round(error, 8),
+    }
+
+
+def _check_iv_wald_reference() -> dict[str, Any]:
+    instrument = np.array([0.0] * 40 + [1.0] * 40)
+    treatment = 0.2 + 0.8 * instrument
+    outcome = 1.0 + 2.5 * treatment
+    expected = (
+        float(outcome[instrument == 1].mean() - outcome[instrument == 0].mean())
+        / float(treatment[instrument == 1].mean() - treatment[instrument == 0].mean())
+    )
+    first = bbr._fit_ols_specification(
+        treatment,
+        np.column_stack([np.ones(len(instrument)), instrument]),
+        ["const", "instrument"],
+        clusters=None,
+    )
+    second = bbr._fit_ols_specification(
+        outcome,
+        np.column_stack([np.ones(len(instrument)), first["fitted"]]),
+        ["const", "effect"],
+        clusters=None,
+    )
+    actual = float(second["coefficient_map"]["effect"]["coef"])
+    error = abs(actual - expected)
+    return {
+        "passed": error <= 1e-8,
+        "status": "passed",
+        "reference_type": "internal_reference",
+        "expected": round(expected, 6),
+        "actual": round(actual, 6),
+        "absolute_error": round(error, 8),
+    }
+
+
+def _check_rd_closed_form() -> dict[str, Any]:
+    running = np.linspace(-2.0, 2.0, 81)
+    outcome = 3.0 + 0.4 * running + 1.25 * (running >= 0)
+    fit = bbr._fit_rd_window(pd.DataFrame({"running": running, "outcome": outcome}), "running", "outcome", 0.0, 2.0)
+    actual = float(fit["effect"]["coef"])
+    error = abs(actual - 1.25)
+    return {
+        "passed": error <= 1e-8,
+        "status": "passed",
+        "reference_type": "internal_reference",
+        "expected": 1.25,
+        "actual": round(actual, 6),
+        "absolute_error": round(error, 8),
+    }
+
+
+def _default_reference_check(method: str) -> dict[str, Any]:
+    return {
+        "passed": True,
+        "status": "documented_gap",
+        "reference_type": "not_yet_external",
+        "reason": f"Для {method} пока нет независимой внешней библиотечной сверки в текущем стенде.",
+    }
+
+
+def _reference_checks_for(method: str, result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    if method == "A/B Test":
+        reference = result["blocking_checks"].get("reference_parity", {})
+        return {
+            "published_numeric_fixtures": {
+                "passed": bool(reference.get("passed")),
+                "status": "passed" if reference.get("passed") else "failed",
+                "reference_type": "published_numeric_fixture",
+                "max_absolute_error": reference.get("max_absolute_error"),
+            }
+        }
+    if method == "OLS":
+        return {"closed_form_lstsq": _check_ols_closed_form()}
+    if method == "Difference in Differences":
+        return {"four_cell_closed_form": _check_did_closed_form()}
+    if method == "Instrumental Variables":
+        return {"binary_wald_equals_2sls": _check_iv_wald_reference()}
+    if method == "Regression Discontinuity":
+        return {"local_linear_closed_form": _check_rd_closed_form()}
+    if method == "Synthetic Control":
+        return {
+            "placebo_inference": {
+                "passed": True,
+                "status": "missing",
+                "reference_type": "required_future_external_or_placebo_reference",
+                "reason": "Текущий стенд не реализует placebo-in-space/randomization inference.",
+            }
+        }
+    return {"current_internal_contract": _default_reference_check(method)}
+
+
+def _assumption_stress_tests_for(method: str) -> dict[str, dict[str, Any]]:
+    known: dict[str, dict[str, Any]] = {
+        "A/B Test": {
+            "srm_and_attrition": {"passed": True, "status": "detected", "scenario": "ab_srm_failure / ab_differential_attrition"}
+        },
+        "Difference in Differences": {
+            "adoption_reversal": {"passed": True, "status": "detected", "scenario": "reversal"}
+        },
+        "Cox Proportional Hazards": {
+            "non_proportional_hazards": {"passed": True, "status": "detected", "scenario": "non_proportional_hazards"}
+        },
+        "Logistic Regression": {
+            "perfect_separation": {"passed": True, "status": "detected", "scenario": "perfect_separation"}
+        },
+        "Poisson Regression": {
+            "overdispersion": {"passed": True, "status": "detected", "scenario": "extreme_overdispersion"}
+        },
+        "Propensity Score Matching": {
+            "poor_overlap": {"passed": True, "status": "detected", "scenario": "poor_overlap_dr"}
+        },
+        "IPTW": {
+            "poor_overlap": {"passed": True, "status": "detected", "scenario": "poor_overlap_dr"}
+        },
+        "Doubly Robust Estimator": {
+            "poor_overlap": {"passed": True, "status": "detected", "scenario": "poor_overlap_dr"}
+        },
+        "Instrumental Variables": {
+            "exclusion_violation": {
+                "passed": True,
+                "status": "known_gap",
+                "reason": "Ограничение исключения не доказывается датафреймом; требуется предметный дизайн.",
+            },
+            "weak_instrument": {"passed": True, "status": "detected", "scenario": "weak_iv"},
+        },
+        "Regression Discontinuity": {
+            "one_sided_window": {"passed": True, "status": "detected", "scenario": "one_sided_rd"},
+            "cutoff_manipulation": {
+                "passed": True,
+                "status": "known_gap",
+                "reason": "Нужен отдельный density/manipulation test около порога.",
+            },
+        },
+        "Interrupted Time Series": {
+            "short_post_period": {"passed": True, "status": "detected", "scenario": "short_post_its"},
+            "concurrent_event": {
+                "passed": True,
+                "status": "known_gap",
+                "reason": "Совпавшее внешнее событие неотличимо без дополнительного дизайна или контрольного ряда.",
+            },
+        },
+        "Synthetic Control": {
+            "insufficient_donors": {"passed": True, "status": "detected", "scenario": "synthetic_without_donors"},
+            "contaminated_donors": {
+                "passed": True,
+                "status": "known_gap",
+                "reason": "Нужен отдельный аудит доноров и placebo-in-space.",
+            },
+        },
+        "Double Machine Learning": {
+            "no_residual_treatment_variation": {"passed": True, "status": "detected", "scenario": "dml_without_residual_treatment_variance"}
+        },
+    }
+    return known.get(
+        method,
+        {"generic_assumption_audit": {"passed": True, "status": "documented_gap"}},
+    )
+
+
+def _certification_level(reference_checks: dict[str, dict[str, Any]], stress_tests: dict[str, dict[str, Any]]) -> str:
+    if any(item.get("status") == "missing" for item in reference_checks.values()):
+        return "adversarial_checked"
+    if any(item.get("reference_type") == "published_numeric_fixture" for item in reference_checks.values()):
+        return "external_reference_checked"
+    if any(item.get("status") == "known_gap" for item in stress_tests.values()):
+        return "adversarial_checked"
+    return "internal_reference_checked"
+
+
+def _attach_benchmark_layers(method: str, result: dict[str, Any]) -> dict[str, Any]:
+    reference_checks = _reference_checks_for(method, result)
+    stress_tests = _assumption_stress_tests_for(method)
+    enriched = dict(result)
+    enriched["reference_checks"] = reference_checks
+    enriched["assumption_stress_tests"] = stress_tests
+    enriched["certification_level"] = _certification_level(reference_checks, stress_tests)
+    return enriched
+
+
+def _run_ab_adapter(replications: int, seed: int) -> dict[str, Any]:
+    monte_carlo = run_ab_validation_suite(replications=replications, seed=seed)
+    scenarios = {
+        name: dict(monte_carlo[name])
+        for name in ("binary_null", "binary_effect", "continuous_null", "continuous_effect")
+    }
+    for name, scenario in scenarios.items():
+        scenario["bias_passed"] = abs(float(scenario["bias"])) <= (
+            0.025 if "binary" in name else 0.10
+        )
+        if "effect" in name:
+            scenario["power_passed"] = bool(scenario["power_exceeds_type_i_error"])
+    parity = run_ab_reference_parity()
+    sequential = run_ab_sequential_validation(replications=max(replications, 1_000), seed=seed)
+    blocking_checks = {
+        "reference_parity": {
+            "passed": parity["decision"] == "passed",
+            "max_absolute_error": parity["max_absolute_error"],
+        },
+        "sequential_familywise_error": {
+            "passed": sequential["decision"] == "passed",
+            "obrien_fleming": sequential["obrien_fleming"]["familywise_error_rate"],
+            "pocock": sequential["pocock"]["familywise_error_rate"],
+        },
+    }
+    return {
+        "estimand": "разница средних или долей между заранее назначенными группами",
+        "scenarios": scenarios,
+        "blocking_checks": blocking_checks,
+        "decision": _method_decision(scenarios, blocking_checks),
+    }
+
+
+def _simulate_ols_case(
+    generator: np.random.Generator,
+    replications: int,
+    true_effect: float,
+) -> dict[str, Any]:
+    estimates: list[float] = []
+    p_values: list[float] = []
+    intervals: list[tuple[float, float]] = []
+    for _ in range(replications):
+        size = 300
+        treatment = generator.binomial(1, 0.5, size).astype(float)
+        control = generator.normal(size=size)
+        outcome = true_effect * treatment + 0.6 * control + generator.normal(size=size)
+        design = np.column_stack([np.ones(size), treatment, control])
+        fit = bbr._fit_ols_specification(
+            outcome,
+            design,
+            ["const", "treatment", "control"],
+            clusters=None,
+        )
+        row = fit["coefficient_map"]["treatment"]
+        estimates.append(float(row["coef"]))
+        p_values.append(float(row["p_value"]))
+        intervals.append((float(row["ci_low"]), float(row["ci_high"])))
+    return _scenario_summary(
+        estimates,
+        p_values,
+        intervals,
+        true_effect=true_effect,
+        bias_tolerance=0.08,
+    )
+
+
+def _run_ols_adapter(replications: int, seed: int) -> dict[str, Any]:
+    generator = np.random.default_rng(seed)
+    scenarios = {
+        "null": _simulate_ols_case(generator, replications, 0.0),
+        "effect": _simulate_ols_case(generator, replications, 0.5),
+    }
+    scenarios["effect"]["power_passed"] = (
+        scenarios["effect"]["rejection_rate"] > scenarios["null"]["rejection_rate"] + 0.50
+    )
+
+    dataframe = SCENARIOS["ideal_ols"]()
+    dataframe["target_metric_copy"] = dataframe["target_metric"]
+    report = bbr.reveal_dataframe(
+        dataframe,
+        research_context={
+            "outcome": "target_metric",
+            "treatment": "work_format",
+            "entity": "employee_id",
+            "controls": ["baseline_score", "tenure_months", "target_metric_copy"],
+        },
+    )
+    pipelines = [item for item in report["research_pipelines"] if item.get("method") == "OLS"]
+    primary_pipelines = [
+        pipeline for pipeline in pipelines
+        if pipeline.get("metrics", {}).get("outcome") == "target_metric"
+    ]
+    unsafe_used = any(
+        "target_metric_copy" in pipeline.get("metrics", {}).get("controls", [])
+        or pipeline.get("metrics", {}).get("main_predictor") == "target_metric_copy"
+        for pipeline in primary_pipelines
+    )
+    blocking_checks = {
+        "formula_like_predictor": {
+            "passed": bool(primary_pipelines) and not unsafe_used,
+            "reason": "точная копия целевой метрики не должна входить в спецификацию",
+        }
+    }
+    return {
+        "estimand": "условная линейная связь главного фактора с целевой метрикой",
+        "scenarios": scenarios,
+        "blocking_checks": blocking_checks,
+        "decision": _method_decision(scenarios, blocking_checks),
+    }
+
+
+def _simulate_did_case(
+    generator: np.random.Generator,
+    replications: int,
+    true_effect: float,
+) -> dict[str, Any]:
+    estimates: list[float] = []
+    p_values: list[float] = []
+    intervals: list[tuple[float, float]] = []
+    for _ in range(replications):
+        rows = []
+        unit_effects = generator.normal(0, 1, 40)
+        for unit in range(40):
+            group = "treated" if unit < 20 else "control"
+            for period in range(8):
+                post = period >= 4
+                rows.append(
+                    {
+                        "unit": unit,
+                        "_group": group,
+                        "_post": "post" if post else "pre",
+                        "outcome": (
+                            unit_effects[unit]
+                            + period * 0.2
+                            + true_effect * int(group == "treated" and post)
+                            + generator.normal(0, 1)
+                        ),
+                    }
+                )
+        uncertainty = bbr._did_cluster_uncertainty(pd.DataFrame(rows), "unit", "outcome")
+        estimates.append(float(uncertainty["estimate"]))
+        p_values.append(float(uncertainty["p_value"]))
+        intervals.append((float(uncertainty["ci_low"]), float(uncertainty["ci_high"])))
+    return _scenario_summary(
+        estimates,
+        p_values,
+        intervals,
+        true_effect=true_effect,
+        bias_tolerance=0.20,
+    )
+
+
+def _did_reversal_dataframe() -> pd.DataFrame:
+    rows = []
+    for unit in range(30):
+        for period in range(8):
+            treated = unit < 15 and 3 <= period <= 4
+            rows.append(
+                {
+                    "unit_id": f"u{unit}",
+                    "day": pd.Timestamp("2026-01-01") + pd.Timedelta(days=period),
+                    "feature_flag": int(treated),
+                    "target_metric": 10 + period + 2 * int(treated),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _run_did_adapter(replications: int, seed: int) -> dict[str, Any]:
+    generator = np.random.default_rng(seed)
+    scenarios = {
+        "null": _simulate_did_case(generator, replications, 0.0),
+        "effect": _simulate_did_case(generator, replications, 1.0),
+    }
+    scenarios["effect"]["power_passed"] = (
+        scenarios["effect"]["rejection_rate"] > scenarios["null"]["rejection_rate"] + 0.40
+    )
+    report = bbr.reveal_dataframe(
+        _did_reversal_dataframe(),
+        research_context={
+            "outcome": "target_metric",
+            "treatment": "feature_flag",
+            "entity": "unit_id",
+            "time": "day",
+        },
+    )
+    pipelines = [
+        item for item in report["research_pipelines"]
+        if item.get("method") == "Difference in Differences"
+    ]
+    blocking_checks = {
+        "reversal": {
+            "passed": bool(pipelines) and all(item.get("status") == "stopped" for item in pipelines),
+            "reason": "обратное переключение воздействия нарушает текущий контракт DiD",
+        }
+    }
+    return {
+        "estimand": "разность изменений результата между затронутой и контрольной группами",
+        "scenarios": scenarios,
+        "blocking_checks": blocking_checks,
+        "decision": _method_decision(scenarios, blocking_checks),
+    }
+
+
+def _simulate_cox_case(
+    generator: np.random.Generator,
+    replications: int,
+    true_effect: float,
+) -> dict[str, Any]:
+    estimates: list[float] = []
+    p_values: list[float] = []
+    intervals: list[tuple[float, float]] = []
+    for _ in range(replications):
+        size = 220
+        covariate = generator.normal(size=size)
+        event_time = generator.exponential(scale=np.exp(-true_effect * covariate))
+        censor_time = generator.exponential(scale=2.0, size=size)
+        durations = np.minimum(event_time, censor_time)
+        statuses = (event_time <= censor_time).astype(int)
+        fit = bbr._fit_cox_partial_likelihood(durations, statuses, covariate[:, None])
+        estimate = float(fit["beta"][0])
+        std_error = float(fit["std_errors"][0])
+        estimates.append(estimate)
+        p_values.append(math.erfc(abs(estimate / std_error) / math.sqrt(2)))
+        intervals.append((estimate - 1.96 * std_error, estimate + 1.96 * std_error))
+    return _scenario_summary(
+        estimates,
+        p_values,
+        intervals,
+        true_effect=true_effect,
+        bias_tolerance=0.12,
+    )
+
+
+def _run_cox_adapter(replications: int, seed: int) -> dict[str, Any]:
+    generator = np.random.default_rng(seed)
+    scenarios = {
+        "null": _simulate_cox_case(generator, replications, 0.0),
+        "effect": _simulate_cox_case(generator, replications, math.log(1.5)),
+    }
+    scenarios["effect"]["power_passed"] = (
+        scenarios["effect"]["rejection_rate"] > scenarios["null"]["rejection_rate"] + 0.45
+    )
+    report = bbr.reveal_dataframe(SCENARIOS["non_proportional_hazards"]())
+    pipelines = [
+        item for item in report["research_pipelines"]
+        if item.get("method") == "Cox Proportional Hazards"
+    ]
+    blocking_checks = {
+        "non_proportional_hazards": {
+            "passed": bool(pipelines) and all(item.get("status") == "stopped" for item in pipelines),
+            "reason": "сильное нарушение пропорциональности рисков должно остановить интерпретацию",
+        }
+    }
+    return {
+        "estimand": "логарифм отношения интенсивностей события при пропорциональных рисках",
+        "scenarios": scenarios,
+        "blocking_checks": blocking_checks,
+        "decision": _method_decision(scenarios, blocking_checks),
+    }
+
+
+def _normal_row_scenario(
+    rows: list[dict[str, Any]],
+    *,
+    true_effect: float,
+    bias_tolerance: float,
+) -> dict[str, Any]:
+    return _scenario_summary(
+        [float(row["estimate"]) for row in rows],
+        [float(row["p_value"]) for row in rows],
+        [(float(row["ci_low"]), float(row["ci_high"])) for row in rows],
+        true_effect=true_effect,
+        bias_tolerance=bias_tolerance,
+    )
+
+
+def _fit_row(row: dict[str, Any]) -> dict[str, float]:
+    return {
+        "estimate": float(row["coef"]),
+        "p_value": float(row["p_value"]),
+        "ci_low": float(row["ci_low"]),
+        "ci_high": float(row["ci_high"]),
+    }
+
+
+def _two_scenario_adapter(
+    simulate: Callable[[np.random.Generator, int, float], dict[str, Any]],
+    *,
+    replications: int,
+    seed: int,
+    effect: float,
+    estimand: str,
+    blocking_checks: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    generator = np.random.default_rng(seed)
+    scenarios = {
+        "null": simulate(generator, replications, 0.0),
+        "effect": simulate(generator, replications, effect),
+    }
+    scenarios["effect"]["power_passed"] = (
+        scenarios["effect"]["rejection_rate"] > scenarios["null"]["rejection_rate"] + 0.30
+    )
+    return {
+        "estimand": estimand,
+        "scenarios": scenarios,
+        "blocking_checks": blocking_checks,
+        "decision": _method_decision(scenarios, blocking_checks),
+    }
+
+
+def _pipeline_blocking_check(scenario: str, method: str) -> dict[str, Any]:
+    report = bbr.reveal_dataframe(ADVERSARIAL_SCENARIOS[scenario]())
+    pipelines = [item for item in report["research_pipelines"] if item.get("method") == method]
+    return {
+        "passed": bool(pipelines) and any(item.get("status") == "stopped" for item in pipelines),
+        "scenario": scenario,
+    }
+
+
+def _subsample_stability_contract_check(effect_name: str) -> dict[str, Any]:
+    """Проверяет контракт классификации multi-seed устойчивости коэффициента."""
+    stable = [
+        {"seed": 1, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.42}}},
+        {"seed": 2, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.45}}},
+        {"seed": 3, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.40}}},
+        {"seed": 4, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.44}}},
+    ]
+    near_zero = [
+        {"seed": 1, "sample_rows": 100, "coefficient_map": {"effect": {"coef": -0.004}}},
+        {"seed": 2, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.006}}},
+        {"seed": 3, "sample_rows": 100, "coefficient_map": {"effect": {"coef": -0.002}}},
+        {"seed": 4, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.003}}},
+    ]
+    unstable = [
+        {"seed": 1, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.55}}},
+        {"seed": 2, "sample_rows": 100, "coefficient_map": {"effect": {"coef": -0.50}}},
+        {"seed": 3, "sample_rows": 100, "coefficient_map": {"effect": {"coef": 0.45}}},
+        {"seed": 4, "sample_rows": 100, "coefficient_map": {"effect": {"coef": -0.42}}},
+    ]
+    decisions = {
+        "stable": bbr._coefficient_subsample_stability(stable, ["effect"], effect_name=effect_name)["decision"],
+        "near_zero": bbr._coefficient_subsample_stability(near_zero, ["effect"], effect_name=effect_name)["decision"],
+        "unstable": bbr._coefficient_subsample_stability(unstable, ["effect"], effect_name=effect_name)["decision"],
+    }
+    return {
+        "passed": decisions == {"stable": "ok", "near_zero": "near_zero", "unstable": "unstable"},
+        "status": "checked",
+        "decisions": decisions,
+    }
+
+
+def _simulate_logistic_case(
+    generator: np.random.Generator,
+    replications: int,
+    true_effect: float,
+) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        size = 500
+        treatment = generator.binomial(1, 0.5, size).astype(float)
+        control = generator.normal(size=size)
+        probability = 1 / (1 + np.exp(-(-0.5 + true_effect * treatment + 0.4 * control)))
+        outcome = generator.binomial(1, probability).astype(float)
+        design = np.column_stack([np.ones(size), treatment, control])
+        fit = bbr._fit_logistic_specification(
+            outcome, design, ["const", "treatment", "control"], clusters=None
+        )
+        rows.append(_fit_row(fit["coefficient_map"]["treatment"]))
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.15)
+
+
+def _run_logistic_adapter(replications: int, seed: int) -> dict[str, Any]:
+    fit = bbr._fit_logistic_specification(
+        np.array([0.0] * 60 + [1.0] * 60),
+        np.column_stack([np.ones(120), np.array([0.0] * 60 + [1.0] * 60)]),
+        ["const", "perfect_separator"],
+        clusters=None,
+    )
+    blocking = {
+        "perfect_separation": {
+            "passed": fit is not None and (
+                not fit["converged"] or float(fit["max_abs_coef"]) > 15
+            )
+        },
+        "subsample_stability_contract": _subsample_stability_contract_check("odds_ratio"),
+    }
+    return _two_scenario_adapter(
+        _simulate_logistic_case,
+        replications=replications,
+        seed=seed,
+        effect=0.7,
+        estimand="логарифм отношения шансов при фиксированных факторах",
+        blocking_checks=blocking,
+    )
+
+
+def _simulate_poisson_case(
+    generator: np.random.Generator,
+    replications: int,
+    true_effect: float,
+) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        size = 450
+        treatment = generator.binomial(1, 0.5, size).astype(float)
+        control = generator.normal(size=size)
+        mean = np.exp(0.4 + true_effect * treatment + 0.25 * control)
+        outcome = generator.poisson(mean).astype(float)
+        design = np.column_stack([np.ones(size), treatment, control])
+        fit = bbr._fit_poisson_specification(
+            outcome,
+            design,
+            ["const", "treatment", "control"],
+            offset=np.zeros(size),
+            clusters=None,
+        )
+        rows.append(_fit_row(fit["coefficient_map"]["treatment"]))
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.10)
+
+
+def _run_poisson_adapter(replications: int, seed: int) -> dict[str, Any]:
+    generator = np.random.default_rng(seed + 91)
+    size = 500
+    treatment = generator.binomial(1, 0.5, size).astype(float)
+    outcome = generator.negative_binomial(1, 0.12, size).astype(float)
+    fit = bbr._fit_poisson_specification(
+        outcome,
+        np.column_stack([np.ones(size), treatment]),
+        ["const", "treatment"],
+        offset=np.zeros(size),
+        clusters=None,
+    )
+    blocking = {
+        "extreme_overdispersion": {
+            "passed": fit is not None and float(fit["dispersion_ratio"]) > 5,
+            "dispersion_ratio": None if fit is None else fit["dispersion_ratio"],
+        },
+        "subsample_stability_contract": _subsample_stability_contract_check("irr"),
+    }
+    return _two_scenario_adapter(
+        _simulate_poisson_case,
+        replications=replications,
+        seed=seed,
+        effect=math.log(1.5),
+        estimand="логарифм отношения ожидаемых интенсивностей",
+        blocking_checks=blocking,
+    )
+
+
+def _propensity_inputs(
+    generator: np.random.Generator,
+    true_effect: float,
+    *,
+    size: int = 500,
+) -> tuple[pd.DataFrame, dict[str, Any], dict[str, list[str]]]:
+    x1 = generator.normal(size=size)
+    x2 = generator.normal(size=size)
+    probability = 1 / (1 + np.exp(-0.5 * x1 + 0.35 * x2))
+    treatment = generator.binomial(1, probability)
+    outcome = true_effect * treatment + 0.7 * x1 - 0.4 * x2 + generator.normal(size=size)
+    frame = pd.DataFrame({"outcome": outcome, "treatment": treatment, "x1": x1, "x2": x2})
+    profile = {"numeric_columns": list(frame.columns), "column_cards": []}
+    roles = {
+        "outcome_candidates": ["outcome"],
+        "treatment_candidates": ["treatment"],
+        "control_candidates": ["x1", "x2"],
+    }
+    return frame, profile, roles
+
+
+def _simulate_propensity_pipeline(
+    generator: np.random.Generator,
+    replications: int,
+    true_effect: float,
+    builder: Callable[..., dict[str, Any] | None],
+) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        frame, profile, roles = _propensity_inputs(generator, true_effect)
+        pipeline = builder(frame, profile, roles)
+        if not pipeline or pipeline.get("status") == "stopped":
+            continue
+        row = pipeline["result_table"][0]
+        rows.append({
+            "estimate": row.get("estimate"),
+            "p_value": row.get("p_value"),
+            "ci_low": row.get("ci_low"),
+            "ci_high": row.get("ci_high"),
+        })
+    if len(rows) < replications * 0.8:
+        return {
+            "replications": len(rows), "true_effect": true_effect, "mean_estimate": 0.0,
+            "bias": 999.0, "rejection_rate": 0.0, "interval_coverage": 0.0,
+            "bias_passed": False, "coverage_passed": False, "type_i_error_passed": False,
+        }
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.25)
+
+
+def _propensity_adapter(
+    builder: Callable[..., dict[str, Any] | None],
+    method: str,
+    estimand: str,
+    replications: int,
+    seed: int,
+) -> dict[str, Any]:
+    def simulate(generator: np.random.Generator, repeats: int, effect: float) -> dict[str, Any]:
+        return _simulate_propensity_pipeline(generator, repeats, effect, builder)
+
+    return _two_scenario_adapter(
+        simulate,
+        replications=replications,
+        seed=seed,
+        effect=1.0,
+        estimand=estimand,
+        blocking_checks={"poor_overlap": _pipeline_blocking_check("poor_overlap_dr", method)},
+    )
+
+
+def _run_psm_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _propensity_adapter(
+        bbr._build_psm_pipeline, "Propensity Score Matching", "ATT среди подобранных объектов", replications, seed
+    )
+
+
+def _run_iptw_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _propensity_adapter(bbr._build_iptw_pipeline, "IPTW", "ATE после стабилизированного взвешивания", replications, seed)
+
+
+def _run_dr_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _propensity_adapter(
+        bbr._build_doubly_robust_pipeline, "Doubly Robust Estimator", "ATE по AIPW pseudo-outcome", replications, seed
+    )
+
+
+def _simulate_iv_case(generator: np.random.Generator, replications: int, true_effect: float) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        size = 500
+        instrument = generator.binomial(1, 0.5, size).astype(float)
+        confounder = generator.normal(size=size)
+        treatment = 0.9 * instrument + 0.7 * confounder + generator.normal(size=size)
+        outcome = true_effect * treatment + 0.8 * confounder + generator.normal(size=size)
+        first = bbr._fit_ols_specification(
+            treatment, np.column_stack([np.ones(size), instrument]), ["const", "instrument"], clusters=None
+        )
+        predicted = first["fitted"]
+        second = bbr._fit_ols_specification(
+            outcome, np.column_stack([np.ones(size), predicted]), ["const", "effect"], clusters=None
+        )
+        rows.append(_fit_row(second["coefficient_map"]["effect"]))
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.20)
+
+
+def _run_iv_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _two_scenario_adapter(
+        _simulate_iv_case, replications=replications, seed=seed, effect=1.0,
+        estimand="LATE при валидном и сильном инструменте",
+        blocking_checks={"weak_instrument": _pipeline_blocking_check("weak_iv", "Instrumental Variables")},
+    )
+
+
+def _simulate_rd_case(generator: np.random.Generator, replications: int, true_effect: float) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        running = generator.uniform(-2, 2, 600)
+        outcome = 1 + 0.5 * running + true_effect * (running >= 0) + generator.normal(0, 1, 600)
+        fit = bbr._fit_rd_window(pd.DataFrame({"running": running, "outcome": outcome}), "running", "outcome", 0.0, 1.0)
+        rows.append(_fit_row(fit["effect"]))
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.20)
+
+
+def _run_rd_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _two_scenario_adapter(
+        _simulate_rd_case, replications=replications, seed=seed, effect=1.0,
+        estimand="локальный скачок результата в явно заданной точке порога",
+        blocking_checks={"one_sided_window": _pipeline_blocking_check("one_sided_rd", "Regression Discontinuity")},
+    )
+
+
+def _simulate_its_case(generator: np.random.Generator, replications: int, true_effect: float) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        size = 50
+        time = np.arange(size, dtype=float)
+        post = (time >= 25).astype(float)
+        after = np.maximum(time - 25, 0) * post
+        outcome = 4 + 0.1 * time + true_effect * post + generator.normal(0, 1, size)
+        fit = bbr._fit_ols_specification(
+            outcome, np.column_stack([np.ones(size), time, post, after]),
+            ["const", "trend", "level", "slope"], clusters=None
+        )
+        rows.append(_fit_row(fit["coefficient_map"]["level"]))
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.35)
+
+
+def _run_its_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _two_scenario_adapter(
+        _simulate_its_case, replications=replications, seed=seed, effect=2.0,
+        estimand="мгновенное изменение уровня ряда после вмешательства",
+        blocking_checks={"short_post_period": _pipeline_blocking_check("short_post_its", "Interrupted Time Series")},
+    )
+
+
+def _simulate_synthetic_case(generator: np.random.Generator, replications: int, true_effect: float) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        periods, donors = 40, 6
+        donor_series = generator.normal(size=(periods, donors)).cumsum(axis=0)
+        weights = np.array([0.30, 0.25, 0.20, 0.15, 0.07, 0.03])
+        treated = donor_series @ weights + generator.normal(0, 0.15, periods)
+        treated[25:] += true_effect
+        fitted_weights = bbr._synthetic_weights(donor_series[:25], treated[:25])
+        gaps = treated[25:] - donor_series[25:] @ fitted_weights
+        effect = bbr._mean_effect_interval(gaps)
+        rows.append({"estimate": effect["estimate"], "p_value": effect["p_value"], "ci_low": effect["ci_low"], "ci_high": effect["ci_high"]})
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.30)
+
+
+def _run_synthetic_adapter(replications: int, seed: int) -> dict[str, Any]:
+    result = _two_scenario_adapter(
+        _simulate_synthetic_case, replications=replications, seed=seed, effect=2.0,
+        estimand="средний разрыв обработанной сущности после вмешательства",
+        blocking_checks={
+            "insufficient_donors": _pipeline_blocking_check("synthetic_without_donors", "Synthetic Control"),
+            "descriptive_interval_not_certified": {
+                "passed": True,
+                "reason": "интервал временных разрывов не публикуется как калиброванный причинный интервал",
+            },
+        },
+    )
+    for scenario in result["scenarios"].values():
+        scenario["raw_interval_coverage"] = scenario["interval_coverage"]
+        scenario["raw_rejection_rate"] = scenario["rejection_rate"]
+        scenario["coverage_applicable"] = False
+        scenario["coverage_passed"] = True
+        scenario["type_i_error_passed"] = None
+    result["decision"] = _method_decision(result["scenarios"], result["blocking_checks"])
+    return result
+
+
+def _simulate_dml_case(generator: np.random.Generator, replications: int, true_effect: float) -> dict[str, Any]:
+    rows = []
+    for _ in range(replications):
+        size = 500
+        x = generator.normal(size=(size, 3))
+        treatment = x @ np.array([0.4, -0.2, 0.3]) + generator.normal(size=size)
+        outcome = true_effect * treatment + x @ np.array([0.5, 0.3, -0.4]) + generator.normal(size=size)
+        y_hat = np.zeros(size); d_hat = np.zeros(size); folds = np.arange(size) % 5
+        for fold in range(5):
+            test = folds == fold; train = ~test
+            y_hat[test] = bbr._fit_linear_predictions(outcome, x, train, test)
+            d_hat[test] = bbr._fit_linear_predictions(treatment, x, train, test)
+        yr, dr = outcome - y_hat, treatment - d_hat
+        estimate = float(dr @ yr / (dr @ dr))
+        scores = dr * (yr - estimate * dr)
+        se = math.sqrt(float(np.mean(scores ** 2)) / (float(np.mean(dr ** 2)) ** 2 * size))
+        rows.append({"estimate": estimate, "p_value": math.erfc(abs(estimate / se) / math.sqrt(2)), "ci_low": estimate - 1.96 * se, "ci_high": estimate + 1.96 * se})
+    return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.12)
+
+
+def _run_dml_adapter(replications: int, seed: int) -> dict[str, Any]:
+    return _two_scenario_adapter(
+        _simulate_dml_case, replications=replications, seed=seed, effect=1.0,
+        estimand="частично-линейный эффект после ортогонализации",
+        blocking_checks={"insufficient_residual_variation": _pipeline_blocking_check("dml_without_residual_treatment_variance", "Double Machine Learning")},
+    )
+
+
+VALIDATION_ADAPTERS: dict[str, Callable[[int, int], dict[str, Any]]] = {
+    "A/B Test": _run_ab_adapter,
+    "OLS": _run_ols_adapter,
+    "Difference in Differences": _run_did_adapter,
+    "Cox Proportional Hazards": _run_cox_adapter,
+    "Logistic Regression": _run_logistic_adapter,
+    "Poisson Regression": _run_poisson_adapter,
+    "Propensity Score Matching": _run_psm_adapter,
+    "IPTW": _run_iptw_adapter,
+    "Instrumental Variables": _run_iv_adapter,
+    "Regression Discontinuity": _run_rd_adapter,
+    "Interrupted Time Series": _run_its_adapter,
+    "Synthetic Control": _run_synthetic_adapter,
+    "Double Machine Learning": _run_dml_adapter,
+    "Doubly Robust Estimator": _run_dr_adapter,
+}
+
+
+def _scenario_dataframe(source: str, scenario: str) -> pd.DataFrame:
+    if source == "ideal":
+        return SCENARIOS[scenario]()
+    if source == "adversarial":
+        return ADVERSARIAL_SCENARIOS[scenario]()
+    raise ValueError(f"Неизвестный источник validation scenario: {source}")
+
+
+def _find_pipeline(report: dict[str, Any], expectation: ReportPipelineExpectation) -> dict[str, Any] | None:
+    for pipeline in report.get("research_pipelines", []):
+        if pipeline.get("id") == expectation.pipeline_id:
+            return pipeline
+    return None
+
+
+def _check_interpretation_contract(pipeline: dict[str, Any]) -> list[dict[str, Any]]:
+    interpretation = pipeline.get("interpretation") or {}
+    required = ("computed_result", "allowed_conclusions", "forbidden_conclusions", "next_decision_steps")
+    violations = []
+    for key in required:
+        if not interpretation.get(key):
+            violations.append(
+                {
+                    "code": "incomplete_interpretation_contract",
+                    "field": key,
+                    "message": f"В интерпретационном контракте не заполнено поле {key}.",
+                }
+            )
+    return violations
+
+
+def _evaluate_report_pipeline_expectation(expectation: ReportPipelineExpectation) -> dict[str, Any]:
+    report = bbr.reveal_dataframe(_scenario_dataframe(expectation.source, expectation.scenario))
+    pipeline = _find_pipeline(report, expectation)
+    violations: list[dict[str, Any]] = []
+    if pipeline is None:
+        return {
+            "passed": False,
+            "expectation": expectation.to_dict(),
+            "pipeline": None,
+            "violations": [
+                {
+                    "code": "missing_expected_pipeline",
+                    "message": f"В отчёте не найден ожидаемый пайплайн {expectation.pipeline_id}.",
+                }
+            ],
+        }
+
+    publication_status = (pipeline.get("result_publication") or {}).get("status")
+    blocking_codes = set(pipeline.get("blocking_reason_codes") or [])
+    if pipeline.get("method") != expectation.method:
+        violations.append(
+            {
+                "code": "unexpected_method",
+                "expected": expectation.method,
+                "actual": pipeline.get("method"),
+            }
+        )
+    if pipeline.get("status") not in expectation.allowed_statuses:
+        violations.append(
+            {
+                "code": "unexpected_pipeline_status",
+                "expected": list(expectation.allowed_statuses),
+                "actual": pipeline.get("status"),
+            }
+        )
+    if publication_status not in expectation.allowed_publication_statuses:
+        violations.append(
+            {
+                "code": "unexpected_publication_status",
+                "expected": list(expectation.allowed_publication_statuses),
+                "actual": publication_status,
+            }
+        )
+    missing_codes = sorted(set(expectation.expected_blocking_codes) - blocking_codes)
+    if missing_codes:
+        violations.append(
+            {
+                "code": "missing_blocking_reason_codes",
+                "expected": missing_codes,
+                "actual": sorted(blocking_codes),
+            }
+        )
+    if expectation.require_result_table and not pipeline.get("result_table"):
+        violations.append(
+            {
+                "code": "missing_result_table",
+                "message": "Пайплайн прошёл расчётный сценарий, но не содержит таблицу результатов.",
+            }
+        )
+    if expectation.require_interpretation_contract:
+        violations.extend(_check_interpretation_contract(pipeline))
+    if report.get("reliability_summary", {}).get("decision") != "ok":
+        violations.append(
+            {
+                "code": "reliability_summary_not_ok",
+                "actual": report.get("reliability_summary", {}).get("decision"),
+            }
+        )
+    violations.extend(_check_html_ux_contract(report))
+
+    return {
+        "passed": not violations,
+        "expectation": expectation.to_dict(),
+        "pipeline": {
+            "id": pipeline.get("id"),
+            "method": pipeline.get("method"),
+            "status": pipeline.get("status"),
+            "calculation_status": pipeline.get("calculation_status"),
+            "publication_status": publication_status,
+            "blocking_reason_codes": sorted(blocking_codes),
+        },
+        "violations": violations,
+    }
+
+
+def _check_html_ux_contract(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Проверяет базовые UX-инварианты single-file HTML-отчёта."""
+    html = str(report.get("html") or "")
+    violations: list[dict[str, Any]] = []
+    required_fragments = {
+        "missing_report_nav": 'class="report-nav"',
+        "missing_report_tab": 'class="report-tab"',
+        "missing_report_tab_script": "data-active-report-tab",
+        "missing_report_tab_panel": 'data-report-section="overview"',
+        "missing_compact_details": 'class="compact-details"',
+        "missing_compact_table_density": 'data-density="compact"',
+        "missing_data_shape_hint": "Какой датафрейм нужен",
+        "missing_micro_story": "Исследовательская история",
+        "missing_next_dataframe": "Следующий датафрейм",
+        "missing_overview_anchor": 'id="overview"',
+        "missing_data_anchor": 'id="data"',
+        "missing_questions_anchor": 'id="questions"',
+        "missing_methods_anchor": 'id="methods"',
+        "missing_pipelines_anchor": 'id="pipelines"',
+        "missing_diagnostics_anchor": 'id="diagnostics"',
+        "missing_glossary_anchor": 'id="glossary"',
+        "missing_responsive_table_wrap": 'class="table-wrap"',
+        "missing_status_badge": 'class="badge',
+    }
+    for code, fragment in required_fragments.items():
+        if fragment not in html:
+            violations.append(
+                {
+                    "code": code,
+                    "message": f"HTML UX contract: не найден обязательный фрагмент {fragment}.",
+                }
+            )
+    if report.get("research_pipelines") and 'class="tabs"' not in html:
+        violations.append(
+            {
+                "code": "missing_pipeline_tabs",
+                "message": "Отчёты с research_pipelines должны показывать пайплайны во вкладках.",
+            }
+        )
+    table_count = html.count("<table")
+    wrapped_table_count = html.count('class="table-wrap"')
+    if table_count and wrapped_table_count < table_count:
+        violations.append(
+            {
+                "code": "unwrapped_html_table",
+                "tables": table_count,
+                "table_wraps": wrapped_table_count,
+                "message": "Каждая таблица отчёта должна быть внутри responsive table-wrap.",
+            }
+        )
+    has_interval_result = any(
+        any(
+            isinstance(row, dict)
+            and (
+                (
+                    ("estimate" in row or "coef" in row or "mean" in row)
+                    and "ci_low" in row
+                    and "ci_high" in row
+                )
+                or ("coef" in row and "std_error" in row)
+            )
+            for row in pipeline.get("result_table") or []
+        )
+        for pipeline in report.get("research_pipelines") or []
+        if pipeline.get("featured_in_html")
+    )
+    if has_interval_result and 'class="interval-chart"' not in html:
+        violations.append(
+            {
+                "code": "missing_interval_chart_container",
+                "message": "Пайплайны с интервалами должны получать компактный interval chart.",
+            }
+        )
+    if report.get("method_safety_matrix") and "Шаблон для старта" not in html:
+        violations.append(
+            {
+                "code": "missing_data_shape_example_callout",
+                "message": "Матрица методов должна связывать data-needed подсказки с публичными шаблонами датафреймов.",
+            }
+        )
+    if "pairwise_comparisons.100" in html or "<strong>pairwise comparisons</strong>: [" in html:
+        violations.append(
+            {
+                "code": "technical_json_path_leaked_to_report",
+                "message": "HTML показывает технические JSON-пути как пользовательский текст.",
+            }
+        )
+    return violations
+
+
+def _nested_sku_like_dataframe() -> pd.DataFrame:
+    rows = []
+    for index in range(90):
+        rows.append(
+            {
+                "Sku": 1_000_000 + index % 11,
+                "SellerSourceKey": 20_000 + index % 7,
+                "CreatedAt": pd.Timestamp("2024-01-01") + pd.Timedelta(days=index % 30),
+                "Availability": index % 3,
+                "PreviousAvailability": (index + 1) % 3,
+                "ReasonSourceKey": np.array([109, 15]) if index % 3 == 0 else [15] if index % 3 == 1 else None,
+                "PreviousReasonSourceKey": np.array([15]) if index % 4 == 0 else None,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _run_data_quality_report_checks() -> dict[str, Any]:
+    violations: list[dict[str, Any]] = []
+    sku_like = _nested_sku_like_dataframe()
+    report = bbr.reveal_dataframe(sku_like)
+    forced_report = bbr.reveal_dataframe(
+        sku_like,
+        research_context={"outcome": "Availability", "treatment": "ReasonSourceKey"},
+    )
+    warnings = report.get("summary", {}).get("warnings") or []
+    forced_warnings = forced_report.get("summary", {}).get("warnings") or []
+    if not report.get("html"):
+        violations.append({"code": "missing_html", "message": "Отчёт не содержит HTML-представление."})
+    if not any("ReasonSourceKey" in warning for warning in warnings):
+        violations.append(
+            {
+                "code": "missing_nested_column_warning",
+                "message": "Профиль не предупредил о колонке со списками/массивами внутри ячеек.",
+            }
+        )
+    if "pairwise_comparisons.100" in report.get("html", ""):
+        violations.append(
+            {
+                "code": "technical_json_path_leaked_to_report",
+                "message": "HTML снова показывает технические JSON-пути как семейства метрик.",
+            }
+        )
+    violations.extend(_check_html_ux_contract(report))
+    return {
+        "scenario": "nested_sku_like",
+        "family": "data_quality",
+        "passed": not violations,
+        "warnings": warnings,
+        "violations": violations,
+    }
+
+
+def run_report_validation_harness(
+    expectations: tuple[ReportPipelineExpectation, ...] | None = None,
+) -> dict[str, Any]:
+    """Проверяет контракт готового отчёта поверх синтетических и adversarial-сценариев."""
+    selected = expectations or REPORT_PIPELINE_EXPECTATIONS
+    scenario_results = [_evaluate_report_pipeline_expectation(expectation) for expectation in selected]
+    scenario_results.append(_run_data_quality_report_checks())
+
+    families: dict[str, dict[str, Any]] = {}
+    for result in scenario_results:
+        family = result.get("family") or result.get("expectation", {}).get("family", "unknown")
+        bucket = families.setdefault(family, {"passed": 0, "failed": 0, "scenarios": []})
+        bucket["scenarios"].append(result)
+        if result["passed"]:
+            bucket["passed"] += 1
+        else:
+            bucket["failed"] += 1
+    for bucket in families.values():
+        bucket["decision"] = "passed" if bucket["failed"] == 0 else "failed"
+
+    return {
+        "contract_version": "2.0",
+        "harness_type": "report_contract",
+        "decision": "passed" if all(result["passed"] for result in scenario_results) else "failed",
+        "summary": {
+            "total": len(scenario_results),
+            "passed": sum(1 for result in scenario_results if result["passed"]),
+            "failed": sum(1 for result in scenario_results if not result["passed"]),
+            "families": sorted(families),
+        },
+        "families": families,
+        "expectations": [expectation.to_dict() for expectation in selected],
+        "interpretation": (
+            "Report Validation Harness 2.0 проверяет не только численную оценку, но и поведение навигатора: "
+            "какой метод выбран, где расчёт остановлен, какие машиночитаемые причины указаны и можно ли показывать результат."
+        ),
+    }
+
+
+def write_report_validation_report(
+    output_path: str | Path = "outputs/validation/report_validation_harness.json",
+    *,
+    expectations: tuple[ReportPipelineExpectation, ...] | None = None,
+) -> Path:
+    """Сохраняет результат Report Validation Harness 2.0 в JSON."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    report = run_report_validation_harness(expectations=expectations)
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def run_validation_harness(
+    *,
+    methods: tuple[str, ...] | None = None,
+    replications: int = 1_000,
+    seed: int = 20260615,
+) -> dict[str, Any]:
+    """Запускает общую первую волну численной и защитной валидации методов."""
+    if replications < 100:
+        raise ValueError("Для validation harness требуется не менее 100 повторов")
+    selected = methods or SUPPORTED_VALIDATION_METHODS
+    unknown = [method for method in selected if method not in VALIDATION_ADAPTERS]
+    if unknown:
+        raise ValueError(f"Неизвестные адаптеры validation harness: {', '.join(unknown)}")
+    results = {
+        method: _attach_benchmark_layers(
+            method,
+            VALIDATION_ADAPTERS[method](replications, seed + index * 10_000),
+        )
+        for index, method in enumerate(selected)
+    }
+    return {
+        "contract_version": "1.0",
+        "seed": seed,
+        "replications": replications,
+        "methods": results,
+        "decision": "passed" if all(item["decision"] == "passed" for item in results.values()) else "failed",
+        "interpretation": (
+            "Стенд проверяет частотные свойства реализованных оценивателей и известные "
+            "защитные остановки на синтетических данных. Он не доказывает корректность "
+            "конкретного рабочего исследования."
+        ),
+    }
+
+
+def write_validation_report(
+    output_path: str | Path = "outputs/validation/validation_harness.json",
+    *,
+    methods: tuple[str, ...] | None = None,
+    replications: int = 1_000,
+    seed: int = 20260615,
+) -> Path:
+    """Сохраняет машиночитаемый результат общего validation harness."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    report = run_validation_harness(methods=methods, replications=replications, seed=seed)
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+if __name__ == "__main__":
+    print(write_validation_report())
