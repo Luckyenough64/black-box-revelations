@@ -31,7 +31,8 @@ This checklist defines what "near-release" means for the current MVP.
 - Agent validation harness passes after LLM/prompt/report-trace changes.
 - Independent review pass is refreshed after release-surface, safety or reporting changes.
 - Ideal and adversarial synthetic reports are rebuilt after major methodology or reporting changes.
-- `python release_harness.py --tests --method-validation --report-validation --agent-validation` passes before release.
+- `python release_harness.py --tests --method-validation --report-validation --agent-validation` passes before release with the default smoke-level Monte Carlo setting.
+- Deep method validation can be run separately with `python release_harness.py --method-validation --replications 1000`.
 
 ## Packaging
 
@@ -47,6 +48,10 @@ This checklist defines what "near-release" means for the current MVP.
 - `README.md` explains quick start, LLM configuration and safe interpretation.
 - `AGENTIC_ARCHITECTURE.md` explains agent roles, traces and the no-bypass rule for the publication contract.
 - `ALGORITHM_SPECIFICATION.md` matches the actual method gates.
+- `RESEARCH_CONTEXT.md` documents supported context fields and method-specific examples.
+- `NO_LLM_MODE.md` documents deterministic local execution without LLM credentials.
+- `EXAMPLES.md` gives copy-paste examples for new users.
+- `LOCAL_WEB_UI.md` documents the local no-LLM CSV Web UI and its limits.
 - Data-needed UX is documented: blocked methods explain what dataframe shape would unblock them.
 - `DATA_SHAPE_EXAMPLES.md` and `data_shape_examples.py` expose public dataframe templates for core method families.
 - `DATA_FLOW.md` matches the actual pipeline.

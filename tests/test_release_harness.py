@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from release_harness import run_release_harness, write_release_report
+from release_harness import DEFAULT_RELEASE_REPLICATIONS, run_release_harness, write_release_report
 
 
 def test_release_harness_checks_static_release_contract() -> None:
@@ -40,3 +40,12 @@ def test_release_harness_can_run_agent_validation() -> None:
 
     assert report["decision"] == "passed"
     assert checks["agent_validation_harness"]["passed"]
+
+
+def test_release_harness_uses_smoke_level_method_validation_by_default() -> None:
+    report = run_release_harness(run_method_validation=True)
+    checks = {check["name"]: check for check in report["checks"]}
+
+    assert report["decision"] == "passed"
+    assert checks["method_validation_harness"]["passed"]
+    assert DEFAULT_RELEASE_REPLICATIONS == 100

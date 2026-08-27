@@ -4,8 +4,12 @@ include SECURITY.md
 include RELEASE_CHECKLIST.md
 include CHANGELOG.md
 include CONTRIBUTING.md
+include EXAMPLES.md
 include AGENTIC_ARCHITECTURE.md
 include DATA_SHAPE_EXAMPLES.md
+include RESEARCH_CONTEXT.md
+include NO_LLM_MODE.md
+include LOCAL_WEB_UI.md
 include INDEPENDENT_REVIEW_PASS.md
 include GITHUB_PUBLICATION_NOTE_RU.md
 include ALGORITHM_SPECIFICATION.md

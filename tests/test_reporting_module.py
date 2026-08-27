@@ -69,6 +69,16 @@ def test_html_report_uses_layout_safe_tables_and_interval_chart():
     assert _ru("\\u041c\\u0438\\u043d\\u0438\\u043c\\u0430\\u043b\\u044c\\u043d\\u044b\\u0439 p-value \\u043f\\u043e \\u0430\\u0432\\u0442\\u043e\\u043c\\u0430\\u0442\\u0438\\u0447\\u0435\\u0441\\u043a\\u043e\\u043c\\u0443 \\u043f\\u043e\\u0438\\u0441\\u043a\\u0443 \\u043d\\u0435 \\u044f\\u0432\\u043b\\u044f\\u0435\\u0442\\u0441\\u044f \\u0441\\u0430\\u043c\\u043e\\u0441\\u0442\\u043e\\u044f\\u0442\\u0435\\u043b\\u044c\\u043d\\u044b\\u043c \\u0434\\u043e\\u043a\\u0430\\u0437\\u0430\\u0442\\u0435\\u043b\\u044c\\u0441\\u0442\\u0432\\u043e\\u043c") in html
 
 
+def test_no_llm_html_state_explains_deterministic_mode():
+    report = reveal_dataframe(SCENARIOS["ideal_ols"]())
+    html = report["html"]
+
+    assert report["llm_markup"] is None
+    assert "LLM-разметка: нет" in html
+    assert "детерминированном режиме" in html
+    assert "роли, матрица безопасности, пайплайны" in html
+
+
 def test_html_navigation_is_present_in_report_validation_contract():
     from validation_harness import run_report_validation_harness
 

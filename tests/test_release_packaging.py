@@ -30,8 +30,10 @@ def test_pyproject_packages_runtime_modules() -> None:
 
     assert runtime_modules <= packaged_modules
     assert "data_shape_examples" in packaged_modules
+    assert "black_box_revelations_web" in packaged_modules
     assert "openai" not in pyproject["project"]["dependencies"]
     assert "openai>=1.0" in pyproject["project"]["optional-dependencies"]["llm"]
+    assert pyproject["project"]["scripts"]["black-box-revelations-web"] == "black_box_revelations_web:main"
     assert pyproject["project"]["license"] == "MIT"
     assert pyproject["project"]["license-files"] == ["LICENSE"]
 
@@ -49,6 +51,10 @@ def test_manifest_excludes_local_lab_artifacts() -> None:
     assert "include LICENSE" in manifest
     assert "include AGENTIC_ARCHITECTURE.md" in manifest
     assert "include DATA_SHAPE_EXAMPLES.md" in manifest
+    assert "include RESEARCH_CONTEXT.md" in manifest
+    assert "include NO_LLM_MODE.md" in manifest
+    assert "include EXAMPLES.md" in manifest
+    assert "include LOCAL_WEB_UI.md" in manifest
     assert "include INDEPENDENT_REVIEW_PASS.md" in manifest
     assert "include GITHUB_PUBLICATION_NOTE_RU.md" in manifest
     assert "include CHANGELOG.md" in manifest
@@ -71,6 +77,70 @@ def test_data_shape_examples_doc_exists_for_new_users() -> None:
         "Regression Discontinuity",
         "Synthetic Control",
         "make_example_dataframe",
+    ):
+        assert marker in text
+
+
+def test_research_context_doc_exists_for_new_users() -> None:
+    text = (ROOT / "RESEARCH_CONTEXT.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "## Общие поля",
+        "## A/B Test",
+        "## Difference in Differences и TWFE",
+        "## Kaplan-Meier и Cox",
+        "## PSM, IPTW и Doubly Robust",
+        "## IV",
+        "## Regression Discontinuity",
+        "## ITS и Synthetic Control",
+        "## DML",
+        "study_brief",
+        "cuped_mode",
+        "debug_llm_raw_response",
+    ):
+        assert marker in text
+
+
+def test_no_llm_mode_doc_exists_for_new_users() -> None:
+    text = (ROOT / "NO_LLM_MODE.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "полноценный поддерживаемый режим",
+        "publication contract",
+        "column_descriptions",
+        "research_context",
+        "не может",
+        "сырые строки датафрейма не отправляются",
+    ):
+        assert marker in text
+
+
+def test_examples_doc_exists_for_new_users() -> None:
+    text = (ROOT / "EXAMPLES.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "Самый короткий запуск без LLM",
+        "Подтверждающий A/B-сценарий",
+        "column_descriptions",
+        "OpenAICompatibleProvider",
+        "available_data_shape_examples",
+        "make_example_dataframe",
+        "research_context",
+        "html_path",
+    ):
+        assert marker in text
+
+
+def test_local_web_ui_doc_exists_for_new_users() -> None:
+    text = (ROOT / "LOCAL_WEB_UI.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "black-box-revelations-web",
+        "python -m black_box_revelations_web",
+        "загрузка CSV-файла",
+        "не поддерживается пока",
+        "ввод API-токенов",
+        "Сырые строки",
     ):
         assert marker in text
 
@@ -108,9 +178,29 @@ def test_release_docs_include_changelog_and_contributing() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
 
+    assert "Unreleased" in changelog
+    assert "0.2.0" in changelog
     assert "0.1.0" in changelog
+    assert "RESEARCH_CONTEXT.md" in changelog
+    assert "NO_LLM_MODE.md" in changelog
+    assert "EXAMPLES.md" in changelog
+    assert "LOCAL_WEB_UI.md" in changelog
     assert "feasibility checks" in contributing
     assert "publication contract" in contributing
+
+
+def test_release_checklist_tracks_public_onboarding_docs() -> None:
+    checklist = (ROOT / "RELEASE_CHECKLIST.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "RESEARCH_CONTEXT.md",
+        "NO_LLM_MODE.md",
+        "EXAMPLES.md",
+        "LOCAL_WEB_UI.md",
+        "DATA_SHAPE_EXAMPLES.md",
+        "INDEPENDENT_REVIEW_PASS.md",
+    ):
+        assert marker in checklist
 
 
 def test_python_sources_do_not_have_utf8_bom() -> None:
@@ -186,6 +276,11 @@ def test_readme_has_public_github_entry_points() -> None:
         "actions/workflows/ci.yml/badge.svg",
         "## TL;DR",
         "docs/assets/report-preview.svg",
+        "EXAMPLES.md",
+        "LOCAL_WEB_UI.md",
+        "RESEARCH_CONTEXT.md",
+        "NO_LLM_MODE.md",
+        "Требования к входному датафрейму",
         "CHANGELOG.md",
         "CONTRIBUTING.md",
     ):

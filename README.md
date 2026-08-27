@@ -60,7 +60,24 @@ pip install -e ".[llm]"
 pip install -e ".[dev]"
 ```
 
+## Локальный Web UI
+
+После установки можно запустить локальный интерфейс:
+
+```bash
+black-box-revelations-web
+```
+
+По умолчанию он открывается на `http://127.0.0.1:8765/`, принимает CSV-файл,
+позволяет выбрать разделитель и строит HTML-отчёт без LLM. Лучший формат для
+загрузки: UTF-8 CSV с запятой, плоской структурой и уникальными именами колонок.
+Поля для токена и gateway в UI намеренно отсутствуют:
+pre-release интерфейс остаётся локальным no-LLM входом, а LLM-провайдеры
+подключаются через Python API. Подробнее: [LOCAL_WEB_UI.md](LOCAL_WEB_UI.md).
+
 ## Быстрый старт
+
+Без LLM, API-ключа и внешнего gateway:
 
 ```python
 from black_box_revelations import reveal_dataframe
@@ -74,6 +91,28 @@ print(report["text"])
 report["html"]
 report["research_pipelines"]
 ```
+
+Это полноценный режим: библиотека строит профиль, матрицу безопасности, пайплайны,
+publication contract и HTML-отчет локально. LLM нужна только для дополнительной
+семантической разметки и более свободных исследовательских вопросов. Подробнее:
+[NO_LLM_MODE.md](NO_LLM_MODE.md). Готовые copy-paste сценарии запуска лежат в
+[EXAMPLES.md](EXAMPLES.md).
+
+## Требования к входному датафрейму
+
+`reveal_dataframe()` ожидает обычный непустой `pandas.DataFrame` с плоскими и
+уникальными именами колонок. На входе библиотека сразу отклоняет:
+
+- датафрейм без строк или без колонок;
+- `MultiIndex`-колонки;
+- повторяющиеся имена колонок;
+- имена, которые становятся дублями после приведения к строке, например `1` и `"1"`.
+
+Это сделано специально: такие структуры заставляют pandas возвращать неоднозначные
+колонки и часто приводят к непонятным ошибкам уже внутри методов. Вложенные значения
+в ячейках, например списки или `numpy.ndarray`, не приводят к падению профиля, но
+попадают в предупреждения отчёта: для моделирования их лучше заранее нормализовать
+в атомарные признаки вроде `has_reason_109`, `reason_count` или `primary_reason`.
 
 ## LLM через OpenAI-compatible gateway
 
@@ -145,6 +184,8 @@ report = reveal_dataframe(
 
 `research_context` — строгий словарь. Неизвестные ключи отклоняются, чтобы опечатка
 не меняла выводы молча. Контекст помогает навигатору, но не отключает safety-проверки.
+Подробный справочник с примерами для A/B, DiD/TWFE, KM/Cox, PSM/IPTW/DR, IV, RD,
+ITS, Synthetic Control, DML и регрессий лежит в [RESEARCH_CONTEXT.md](RESEARCH_CONTEXT.md).
 
 Основные поля `research_context`:
 
@@ -222,6 +263,10 @@ df_did = make_example_dataframe("difference_in_differences")
 
 - [ALGORITHM_SPECIFICATION.md](ALGORITHM_SPECIFICATION.md) - подробная логика алгоритма, методологические ограничения и визуальная карта полного flow.
 - [AGENTIC_ARCHITECTURE.md](AGENTIC_ARCHITECTURE.md) - границы LLM/agent слоя, traces и validation harness.
+- [RESEARCH_CONTEXT.md](RESEARCH_CONTEXT.md) - полный справочник по `research_context` и примеры по методам.
+- [NO_LLM_MODE.md](NO_LLM_MODE.md) - как использовать библиотеку без LLM и что при этом сохраняется.
+- [EXAMPLES.md](EXAMPLES.md) - короткие воспроизводимые сценарии запуска.
+- [LOCAL_WEB_UI.md](LOCAL_WEB_UI.md) - локальный Web UI для CSV без внешних web-зависимостей.
 - [DATA_SHAPE_EXAMPLES.md](DATA_SHAPE_EXAMPLES.md) - примеры формы датафреймов для основных методов.
 - [DATA_FLOW.md](DATA_FLOW.md) - поток данных от датафрейма до отчета.
 - [RELIABILITY_ROADMAP.md](RELIABILITY_ROADMAP.md) - надежность, блокировки и план усиления.

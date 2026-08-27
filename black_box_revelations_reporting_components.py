@@ -149,8 +149,10 @@ def _research_specifications_html(specifications: list[dict[str, Any]]) -> str:
 def _research_questions_html(questions: list[dict[str, Any]]) -> str:
     if not questions:
         return (
-            '<p class="muted">LLM-вопросы не сформированы. Передайте api_token и llm_gateway, '
-            "чтобы добавить слой свободной генерации исследовательских идей.</p>"
+            '<p class="muted">LLM-вопросы не сформированы, но отчёт продолжает работать '
+            "в детерминированном режиме: роли, матрица безопасности, пайплайны и "
+            "ограничения интерпретации построены без внешней модели. LLM можно "
+            "подключить отдельно, если нужен слой свободной генерации идей.</p>"
         )
     labels = {
         "ready": "можно пробовать считать",

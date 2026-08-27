@@ -84,7 +84,7 @@ from black_box_revelations_stats import (
 )
 from black_box_revelations_llm import LLMProvider, OpenAICompatibleProvider
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def reveal_dataframe(
@@ -105,6 +105,7 @@ def reveal_dataframe(
     """
     if not isinstance(df, pd.DataFrame):
         raise TypeError("reveal_dataframe ожидает pandas DataFrame")
+    _validate_input_dataframe_shape(df)
     if llm_provider is not None and (api_token or llm_gateway):
         raise ValueError(
             "Передайте либо llm_provider, либо legacy-параметры api_token/llm_gateway, но не оба варианта сразу."
@@ -339,6 +340,43 @@ def reveal_dataframe(
         Path(html_path).write_text(report["html"], encoding="utf-8")
 
     return report
+
+
+def _validate_input_dataframe_shape(df: pd.DataFrame) -> None:
+    """Проверяет структуру входного датафрейма до запуска тяжёлых пайплайнов."""
+    if isinstance(df.columns, pd.MultiIndex):
+        raise ValueError(
+            "reveal_dataframe пока не поддерживает MultiIndex-колонки. "
+            "Передайте плоские имена колонок, например df.columns = ['_'.join(map(str, col)) for col in df.columns]."
+        )
+    if len(df.columns) == 0:
+        raise ValueError(
+            "reveal_dataframe получил датафрейм без колонок. "
+            "Передайте таблицу минимум с одной метрикой или идентификатором."
+        )
+    if len(df) == 0:
+        raise ValueError(
+            "reveal_dataframe получил датафрейм без строк. "
+            "Передайте непустую таблицу или сначала проверьте фильтры загрузки данных."
+        )
+    raw_duplicates = pd.Index(df.columns).duplicated(keep=False)
+    if bool(raw_duplicates.any()):
+        duplicate_names = [str(name) for name in pd.Index(df.columns)[raw_duplicates].unique().tolist()]
+        raise ValueError(
+            "reveal_dataframe получил повторяющиеся имена колонок: "
+            f"{duplicate_names[:8]}. Переименуйте дубли до анализа, иначе pandas будет возвращать несколько колонок вместо одной."
+        )
+    string_columns = [str(column) for column in df.columns]
+    duplicated_after_string = pd.Index(string_columns).duplicated(keep=False)
+    if bool(duplicated_after_string.any()):
+        duplicate_names = [
+            str(name)
+            for name in pd.Index(string_columns)[duplicated_after_string].unique().tolist()
+        ]
+        raise ValueError(
+            "После приведения имён колонок к строкам появились дубли: "
+            f"{duplicate_names[:8]}. Сделайте имена колонок уникальными строками до вызова reveal_dataframe."
+        )
 
 
 def _infer_roles(profile: dict[str, Any]) -> dict[str, list[str]]:

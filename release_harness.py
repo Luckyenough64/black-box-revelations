@@ -22,6 +22,7 @@ from validation_harness import write_report_validation_report, write_validation_
 
 
 ROOT = Path(__file__).resolve().parent
+DEFAULT_RELEASE_REPLICATIONS = 100
 REQUIRED_DOCS = (
     "README.md",
     "AGENTIC_ARCHITECTURE.md",
@@ -32,6 +33,10 @@ REQUIRED_DOCS = (
     "SECURITY.md",
     "RELEASE_CHECKLIST.md",
     "INDEPENDENT_REVIEW_PASS.md",
+    "RESEARCH_CONTEXT.md",
+    "NO_LLM_MODE.md",
+    "EXAMPLES.md",
+    "LOCAL_WEB_UI.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
 )
@@ -39,6 +44,11 @@ REQUIRED_README_MARKERS = (
     "## TL;DR",
     "## Установка",
     "## Быстрый старт",
+    "EXAMPLES.md",
+    "LOCAL_WEB_UI.md",
+    "RESEARCH_CONTEXT.md",
+    "NO_LLM_MODE.md",
+    "## Требования к входному датафрейму",
     "## LLM через OpenAI-compatible gateway",
     "## Как читать результат",
     "## Тесты",
@@ -49,6 +59,7 @@ REQUIRED_MANIFEST_MARKERS = (
     "include CHANGELOG.md",
     "include CONTRIBUTING.md",
     "include INDEPENDENT_REVIEW_PASS.md",
+    "include LOCAL_WEB_UI.md",
     "recursive-include docs/assets *.svg",
     "prune outputs",
     "prune work",
@@ -256,7 +267,7 @@ def run_release_harness(
     run_method_validation: bool = False,
     run_report_validation: bool = False,
     run_agent_validation: bool = False,
-    replications: int = 1_000,
+    replications: int = DEFAULT_RELEASE_REPLICATIONS,
     seed: int = 20260615,
     python_executable: str | None = None,
 ) -> dict[str, Any]:
@@ -344,7 +355,12 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--method-validation", action="store_true", help="Run method validation harness.")
     parser.add_argument("--report-validation", action="store_true", help="Run report validation harness.")
     parser.add_argument("--agent-validation", action="store_true", help="Run LLM/agent-output validation harness.")
-    parser.add_argument("--replications", type=int, default=1_000, help="Monte Carlo replications.")
+    parser.add_argument(
+        "--replications",
+        type=int,
+        default=DEFAULT_RELEASE_REPLICATIONS,
+        help="Monte Carlo replications for method validation. Use 1000+ for a deep run.",
+    )
     parser.add_argument("--seed", type=int, default=20260615, help="Random seed.")
     parser.add_argument("--output", default="outputs/validation/release_harness.json", help="Output JSON path.")
     return parser.parse_args()

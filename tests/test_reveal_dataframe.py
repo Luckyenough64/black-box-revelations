@@ -130,6 +130,63 @@ def test_reveal_dataframe_handles_sku_like_nested_cells_end_to_end():
     )
 
 
+def test_reveal_dataframe_rejects_empty_dataframe_with_friendly_error():
+    try:
+        reveal_dataframe(pd.DataFrame())
+    except ValueError as error:
+        assert "без колонок" in str(error)
+    else:
+        raise AssertionError("Пустой датафрейм должен отклоняться до пайплайнов")
+
+
+def test_reveal_dataframe_rejects_zero_row_dataframe_with_friendly_error():
+    try:
+        reveal_dataframe(pd.DataFrame({"target_metric": [], "group_flag": []}))
+    except ValueError as error:
+        assert "без строк" in str(error)
+    else:
+        raise AssertionError("Датафрейм без строк должен отклоняться до пайплайнов")
+
+
+def test_reveal_dataframe_rejects_duplicate_columns_before_pandas_ambiguity():
+    df = pd.DataFrame([[1, 0], [2, 1]], columns=["target_metric", "target_metric"])
+
+    try:
+        reveal_dataframe(df)
+    except ValueError as error:
+        assert "повторяющиеся имена колонок" in str(error)
+        assert "target_metric" in str(error)
+    else:
+        raise AssertionError("Дубли имён колонок должны отклоняться понятной ошибкой")
+
+
+def test_reveal_dataframe_rejects_column_names_that_collide_after_string_cast():
+    df = pd.DataFrame([[1, 0], [2, 1]], columns=[1, "1"])
+
+    try:
+        reveal_dataframe(df)
+    except ValueError as error:
+        assert "приведения имён колонок к строкам" in str(error)
+        assert "1" in str(error)
+    else:
+        raise AssertionError("Коллизии имён после str() должны отклоняться")
+
+
+def test_reveal_dataframe_rejects_multiindex_columns_with_flattening_hint():
+    df = pd.DataFrame(
+        [[1, 0], [2, 1]],
+        columns=pd.MultiIndex.from_tuples([("metric", "target"), ("group", "flag")]),
+    )
+
+    try:
+        reveal_dataframe(df)
+    except ValueError as error:
+        assert "MultiIndex-колонки" in str(error)
+        assert "плоские имена" in str(error)
+    else:
+        raise AssertionError("MultiIndex-колонки должны отклоняться с подсказкой")
+
+
 def test_reveal_dataframe_rejects_nested_treatment_in_user_context_without_crashing():
     df = pd.DataFrame(
         {
