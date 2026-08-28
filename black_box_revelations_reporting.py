@@ -66,6 +66,39 @@ def _tabbed_section(tab: str, html: str) -> str:
     return f'<div class="report-tab-panel" data-report-section="{escape(tab)}">{html}</div>'
 
 
+def _llm_status_label(llm_status: dict[str, Any] | None) -> str:
+    """Возвращает короткий статус LLM-слоя для шапки отчёта."""
+    if not isinstance(llm_status, dict) or not llm_status.get("enabled"):
+        return "не настроена"
+    if not llm_status.get("preflight_ok"):
+        return "preflight failed"
+    if llm_status.get("used_for_markup"):
+        return "preflight ok, разметка получена"
+    return "preflight ok, fallback"
+
+
+def _llm_status_html(llm_status: dict[str, Any] | None) -> str:
+    """Показывает диагностический LLM-статус без токенов и gateway URL."""
+    if not isinstance(llm_status, dict):
+        return ""
+    rows = [
+        ("LLM-провайдер", llm_status.get("provider") or "не указан"),
+        ("LLM-модель", llm_status.get("model") or "не указана"),
+        ("Предварительная проверка LLM", llm_status.get("preflight_status") or "not_configured"),
+        ("Структурированная разметка", llm_status.get("markup_status") or "not_requested"),
+        ("Сообщение LLM-слоя", llm_status.get("message") or ""),
+    ]
+    return (
+        '<div class="llm-status">'
+        + "".join(
+            f"<p><strong>{escape(label)}:</strong> {escape(str(value))}</p>"
+            for label, value in rows
+            if value not in (None, "")
+        )
+        + "</div>"
+    )
+
+
 def _report_tabs_script() -> str:
     """Добавляет безопасное переключение вкладок без внешних зависимостей."""
     return """
@@ -191,7 +224,7 @@ def format_html_report(
         "<p>Короткий исследовательский отчет по датафрейму</p>",
         "</div>",
         '<div class="stamp-stack">',
-        f'<div class="stamp">LLM-разметка: {"да" if report["llm_markup"] else "нет"}</div>',
+        f'<div class="stamp">LLM: {escape(_llm_status_label(report.get("llm_status")))}</div>',
         '<details class="build-stamp">',
         '<summary>Технический паспорт отчёта</summary>',
         '<div class="build-stamp-body">',
@@ -199,6 +232,7 @@ def format_html_report(
         f'<p><strong>Сюжетный слой:</strong> {"включён" if micro_story_enabled else "не найден"}</p>',
         f'<p><strong>Собрано:</strong> {escape(str(build_info.get("generated_at_utc", "не указано")))}</p>',
         f'<p><strong>Файл модуля:</strong> <code>{escape(str(build_info.get("module_path", "не указан")))}</code></p>',
+        _llm_status_html(report.get("llm_status")),
         "</div>",
         "</details>",
         "</div>",

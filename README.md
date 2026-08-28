@@ -94,6 +94,19 @@ report["html"]
 report["research_pipelines"]
 ```
 
+Если датафрейм большой и хочется видеть этап выполнения в Jupyter:
+
+```python
+report = reveal_dataframe(df, progress=True)
+```
+
+Для собственного logger можно передать callback:
+
+```python
+events = []
+report = reveal_dataframe(df, progress=events.append)
+```
+
 Это полноценный режим: библиотека строит профиль, матрицу безопасности, пайплайны,
 publication contract и HTML-отчет локально. LLM нужна только для дополнительной
 семантической разметки и более свободных исследовательских вопросов. Подробнее:
@@ -148,6 +161,7 @@ report = reveal_dataframe(df, llm_provider=provider)
 ```
 
 Сырые строки датафрейма в LLM не отправляются. Prompt строится из агрегированного профиля, названий колонок, диагностик и ограниченного списка агрегированных связей.
+Перед основным запросом библиотека делает короткий LLM preflight: проверяет, что provider, модель и ключ отвечают. Итог виден в `report["llm_status"]` и техническом паспорте HTML-отчёта.
 
 ## Подсказки по колонкам и контексту
 
@@ -280,6 +294,7 @@ df_did = make_example_dataframe("difference_in_differences")
 - [INDEPENDENT_REVIEW_PASS.md](INDEPENDENT_REVIEW_PASS.md) - независимый pre-release review-pass.
 - [CHANGELOG.md](CHANGELOG.md) - история изменений.
 - [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md) - релизная заметка для версии `0.2.0`.
+- [docs/releases/v0.2.1.md](docs/releases/v0.2.1.md) - быстрый reliability/UX fix с progress-логом и LLM preflight.
 - [CONTRIBUTING.md](CONTRIBUTING.md) - правила contribution и контракт нового метода.
 
 ## Тесты

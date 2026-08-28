@@ -603,6 +603,40 @@ def test_llm_markup_is_none_without_token_and_gateway():
     report = reveal_dataframe(df)
 
     assert report["llm_markup"] is None
+    assert report["llm_status"]["enabled"] is False
+    assert "LLM-статус: не настроена" in report["text"]
+
+
+def test_reveal_dataframe_progress_callback_reports_major_stages():
+    events = []
+    df = pd.DataFrame(
+        {
+            "user_id": [f"u{i}" for i in range(80)],
+            "group_flag": [0, 1] * 40,
+            "target_metric": [float(i % 7) for i in range(80)],
+        }
+    )
+
+    report = reveal_dataframe(df, progress=events.append)
+
+    stages = [event["stage"] for event in events]
+    assert report["summary"]["rows"] == 80
+    assert stages[0] == "start"
+    assert "profile" in stages
+    assert "pipelines" in stages
+    assert "governance" in stages
+    assert stages[-1] == "done"
+    assert all("api" not in json.dumps(event, ensure_ascii=False).lower() for event in events)
+
+
+def test_reveal_dataframe_progress_true_prints_notebook_friendly_status(capsys):
+    df = pd.DataFrame({"target_metric": [1.0, 2.0, 3.0], "group_flag": [0, 1, 0]})
+
+    reveal_dataframe(df, progress=True)
+
+    captured = capsys.readouterr()
+    assert "[BBR] start:" in captured.out
+    assert "[BBR] done:" in captured.out
 
 
 def test_reveal_dataframe_accepts_explicit_llm_provider():
@@ -641,6 +675,9 @@ def test_reveal_dataframe_accepts_explicit_llm_provider():
     report = reveal_dataframe(df, llm_provider=provider)
 
     assert report["llm_markup"]["provider"] == "static"
+    assert report["llm_status"]["preflight_ok"] is True
+    assert report["llm_status"]["used_for_markup"] is True
+    assert "LLM: preflight ok, разметка получена" in report["html"]
     assert report["research_questions"][0]["outcome"] == "target_metric"
     assert report["research_questions"][0]["llm_trace"]["what_llm_saw"].startswith("LLM увидела")
     assert report["research_questions"][0]["safety_trace"]["allowed_to_say"]
@@ -653,6 +690,59 @@ def test_reveal_dataframe_accepts_explicit_llm_provider():
     assert provider.calls[0]["schema_name"] == "dataframe_markup"
     assert "сырые строки" in provider.calls[0]["prompt"]
     assert "evidence_seen" in provider.calls[0]["prompt"]
+
+
+def test_reveal_dataframe_stops_llm_markup_when_preflight_fails():
+    class BrokenProvider:
+        provider_name = "broken"
+        model = "broken-model"
+
+        def __init__(self):
+            self.generate_calls = 0
+
+        def preflight(self):
+            return {"ok": False, "status": "auth_error", "message": "401 unauthorized"}
+
+        def generate_json(self, prompt, *, schema_name):
+            self.generate_calls += 1
+            return {"research_questions": [{"question": "не должно быть вызвано"}]}
+
+    provider = BrokenProvider()
+    df = pd.DataFrame({"target_metric": [1, 2, 3, 4], "group_flag": [0, 1, 0, 1]})
+
+    report = reveal_dataframe(df, llm_provider=provider)
+
+    assert provider.generate_calls == 0
+    assert report["llm_status"]["enabled"] is True
+    assert report["llm_status"]["preflight_ok"] is False
+    assert report["llm_status"]["preflight_status"] == "auth_error"
+    assert report["llm_status"]["used_for_markup"] is False
+    assert report["llm_markup"]["error"] == "401 unauthorized"
+    assert "preflight failed" in report["html"]
+
+
+def test_deterministic_question_trace_distinguishes_available_llm_from_llm_source():
+    from black_box_revelations_llm import StaticLLMProvider
+
+    provider = StaticLLMProvider({"column_markup": [{"name": "target_metric", "role": "outcome"}]})
+    df = pd.DataFrame(
+        {
+            "target_metric": [1.0, 2.0, 1.5, 2.5, 1.2, 2.2],
+            "group_flag": [0, 1, 0, 1, 0, 1],
+        }
+    )
+
+    report = reveal_dataframe(df, llm_provider=provider)
+    deterministic_questions = [
+        question
+        for question in report["research_questions"]
+        if str(question.get("source", "")).startswith("deterministic")
+    ]
+
+    assert report["llm_status"]["used_for_markup"] is True
+    assert deterministic_questions
+    assert "LLM-разметка была получена" in deterministic_questions[0]["question_trace"]["what_was_seen"]
+    assert "LLM не использовалась" not in deterministic_questions[0]["question_trace"]["what_was_seen"]
 
 
 def test_reveal_dataframe_rejects_mixed_llm_provider_and_legacy_credentials():

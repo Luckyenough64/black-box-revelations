@@ -27,6 +27,44 @@ class OpenAICompatibleProvider:
     base_url: str | None = None
     provider_name: str = "openai_compatible"
 
+    def preflight(self) -> dict[str, Any]:
+        """Проверяет, что gateway, ключ и модель отвечают на минимальный запрос."""
+        try:
+            from openai import OpenAI
+        except ImportError:
+            return {
+                "provider": self.provider_name,
+                "model": self.model,
+                "ok": False,
+                "status": "dependency_missing",
+                "message": "Пакет openai не установлен.",
+            }
+
+        try:
+            client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            response = client.responses.create(
+                model=self.model,
+                input='Верни строго JSON: {"ok": true, "message": "pong"}',
+            )
+            raw_text = str(response.output_text)
+            parsed = parse_llm_json_response(raw_text)
+            ok = bool(parsed.get("ok")) or "pong" in raw_text.lower()
+            return {
+                "provider": self.provider_name,
+                "model": self.model,
+                "ok": ok,
+                "status": "ok" if ok else "unexpected_response",
+                "message": "LLM preflight прошёл." if ok else "LLM ответила, но не вернула ожидаемый pong.",
+            }
+        except Exception as exc:
+            return {
+                "provider": self.provider_name,
+                "model": self.model,
+                "ok": False,
+                "status": "error",
+                "message": f"LLM preflight не прошёл: {exc}",
+            }
+
     def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
         try:
             from openai import OpenAI
@@ -60,6 +98,15 @@ class StaticLLMProvider:
     payload: dict[str, Any]
     provider_name: str = "static"
     calls: list[dict[str, str]] = field(default_factory=list)
+
+    def preflight(self) -> dict[str, Any]:
+        """Тестовый provider всегда считается доступным без сетевого вызова."""
+        return {
+            "provider": self.provider_name,
+            "ok": True,
+            "status": "ok",
+            "message": "StaticLLMProvider доступен.",
+        }
 
     def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
         self.calls.append({"prompt": prompt, "schema_name": schema_name})
@@ -105,6 +152,8 @@ def build_dataframe_markup_prompt(
         "Ты анализируешь агрегированное описание датафрейма, а не сырые строки.\n"
         "Задача: разметить смысл колонок и дать короткий, практичный отчет.\n"
         "Данные похожи на продуктовую/операционную аналитику. Не выдавай корреляции за причинность.\n"
+        "Важно: поле role=treatment означает фактор сравнения, воздействие, группу или канал; "
+        "не переводи это как медицинское лечение и не называй служебный outcome-флаг воздействием без явного правила назначения.\n"
         "Верни строго JSON с ключами:\n"
         "{\n"
         '  "column_markup": [{"name": "...", "role": "entity|time|metric|outcome|treatment|control|ignore", "meaning": "..."}],\n'
@@ -117,6 +166,7 @@ def build_dataframe_markup_prompt(
         "Research_questions должны быть смелыми, но честными: если для KM/Cox нет цензурирования, для DiD нет даты вмешательства, для OLS не хватает контролей или для causal-дизайна нужна внешняя дата, запиши это в missing_data_needed. "
         "В evidence_seen объясняй только наблюдение из агрегированного профиля, названий колонок, ролей или диагностик; не раскрывай сырые строки и не пиши длинную chain-of-thought. "
         "В outcome/treatment/time/entity указывай только точные имена колонок из данных или null. "
+        "В обычном русском тексте используй 'фактор сравнения' или 'воздействие', а термин treatment оставляй только как имя JSON-поля. "
         "Для method_cards выбирай только реально применимые методы из данных. "
         "Пиши коротко и конкретно по колонкам. Не возвращай markdown, только JSON.\n\n"
         f"Описание датафрейма:\n{json.dumps(prompt_payload, ensure_ascii=False)}"

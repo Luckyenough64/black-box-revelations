@@ -214,8 +214,10 @@ def test_release_docs_include_changelog_and_contributing() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     release_note = (ROOT / "docs" / "releases" / "v0.2.0.md").read_text(encoding="utf-8")
+    patch_release_note = (ROOT / "docs" / "releases" / "v0.2.1.md").read_text(encoding="utf-8")
 
     assert "Unreleased" in changelog
+    assert "0.2.1" in changelog
     assert "0.2.0" in changelog
     assert "0.1.0" in changelog
     assert "RESEARCH_CONTEXT.md" in changelog
@@ -228,6 +230,9 @@ def test_release_docs_include_changelog_and_contributing() -> None:
     assert "pre-release" in release_note
     assert "publication contract" in release_note
     assert "release_harness.py" in release_note
+    assert "0.2.1" in patch_release_note
+    assert "progress=True" in patch_release_note
+    assert "LLM preflight" in patch_release_note
 
 
 def test_release_checklist_tracks_public_onboarding_docs() -> None:
@@ -243,6 +248,7 @@ def test_release_checklist_tracks_public_onboarding_docs() -> None:
         "DATA_SHAPE_EXAMPLES.md",
         "INDEPENDENT_REVIEW_PASS.md",
         "docs/releases/v0.2.0.md",
+        "docs/releases/v0.2.1.md",
         "GitHub issue and PR templates",
     ):
         assert marker in checklist
@@ -336,6 +342,7 @@ def test_readme_has_public_github_entry_points() -> None:
         "ROADMAP.md",
         "Требования к входному датафрейму",
         "CHANGELOG.md",
+        "docs/releases/v0.2.1.md",
         "CONTRIBUTING.md",
     ):
         assert marker in readme

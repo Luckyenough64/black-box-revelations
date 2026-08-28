@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 from statistics import NormalDist
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import numpy as np
 import pandas as pd
@@ -84,7 +84,119 @@ from black_box_revelations_stats import (
 )
 from black_box_revelations_llm import LLMProvider, OpenAICompatibleProvider
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
+
+
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+def _build_progress_emitter(progress: bool | ProgressCallback) -> ProgressCallback:
+    """Создаёт безопасный progress-emitter без сырых строк и секретов."""
+    if callable(progress):
+        return progress
+
+    def emit(event: dict[str, Any]) -> None:
+        if progress:
+            stage = event.get("stage", "stage")
+            message = event.get("message", "")
+            print(f"[BBR] {stage}: {message}")
+
+    return emit
+
+
+def _emit_progress(emit: ProgressCallback, stage: str, message: str, **details: Any) -> None:
+    event = {
+        "stage": stage,
+        "message": message,
+        "timestamp_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+    }
+    if details:
+        event["details"] = details
+    emit(event)
+
+
+def _build_llm_status(llm_provider: LLMProvider | None) -> dict[str, Any]:
+    """Возвращает стартовый статус LLM-слоя без секретов и gateway URL."""
+    if llm_provider is None:
+        return {
+            "enabled": False,
+            "provider": None,
+            "model": None,
+            "preflight_ok": False,
+            "preflight_status": "not_configured",
+            "markup_status": "not_requested",
+            "used_for_markup": False,
+            "message": "LLM не настроена; отчёт построен детерминированно.",
+        }
+    return {
+        "enabled": True,
+        "provider": getattr(llm_provider, "provider_name", "custom"),
+        "model": getattr(llm_provider, "model", None),
+        "preflight_ok": False,
+        "preflight_status": "not_started",
+        "markup_status": "not_requested",
+        "used_for_markup": False,
+        "message": "LLM provider настроен, preflight ещё не выполнялся.",
+    }
+
+
+def _run_llm_preflight(llm_provider: LLMProvider) -> dict[str, Any]:
+    """Делает минимальную проверку связи с LLM-provider перед основным prompt."""
+    provider_name = getattr(llm_provider, "provider_name", "custom")
+    model_name = getattr(llm_provider, "model", None)
+    try:
+        preflight = getattr(llm_provider, "preflight")()
+    except AttributeError:
+        try:
+            preflight = llm_provider.generate_json(
+                'Верни строго JSON: {"ok": true, "message": "pong"}',
+                schema_name="llm_preflight",
+            )
+        except Exception as exc:
+            preflight = {"ok": False, "status": "error", "message": str(exc)}
+    except Exception as exc:
+        preflight = {"ok": False, "status": "error", "message": str(exc)}
+
+    return {
+        "enabled": True,
+        "provider": str(preflight.get("provider") or provider_name),
+        "model": preflight.get("model") or model_name,
+        "preflight_ok": bool(preflight.get("ok")),
+        "preflight_status": str(preflight.get("status") or ("ok" if preflight.get("ok") else "failed")),
+        "markup_status": "not_requested",
+        "used_for_markup": False,
+        "message": str(preflight.get("message") or ""),
+    }
+
+
+def _llm_markup_has_structured_content(markup: dict[str, Any] | None) -> bool:
+    """Отделяет полезную LLM-разметку от error/diagnostic-словаря."""
+    if not isinstance(markup, dict) or markup.get("error"):
+        return False
+    return any(
+        isinstance(markup.get(key), list) and bool(markup.get(key))
+        for key in ("column_markup", "research_questions", "method_cards", "recommended_next_steps", "insights")
+    )
+
+
+def _finalize_llm_status(status: dict[str, Any], markup: dict[str, Any] | None) -> dict[str, Any]:
+    """Фиксирует, дал ли LLM-слой структурированный вклад в отчёт."""
+    finalized = dict(status)
+    if not finalized.get("enabled"):
+        return finalized
+    finalized["used_for_markup"] = _llm_markup_has_structured_content(markup)
+    if isinstance(markup, dict) and markup.get("error"):
+        finalized["markup_status"] = "failed"
+        finalized["message"] = str(markup.get("error"))
+    elif finalized["used_for_markup"]:
+        finalized["markup_status"] = "structured"
+        finalized["message"] = "LLM-разметка получена и прошла санитарную проверку."
+    elif finalized.get("preflight_ok"):
+        finalized["markup_status"] = "empty_or_unstructured"
+        finalized["message"] = "LLM ответила, но не дала пригодную структурированную разметку."
+    else:
+        finalized["markup_status"] = "not_requested"
+    return finalized
 
 
 def reveal_dataframe(
@@ -96,6 +208,7 @@ def reveal_dataframe(
     html_path: str | None = None,
     column_descriptions: Mapping[str, str] | None = None,
     research_context: ResearchContext | Mapping[str, Any] | None = None,
+    progress: bool | ProgressCallback = False,
 ) -> dict[str, Any]:
     """Возвращает компактный отчет по датафрейму.
 
@@ -103,6 +216,8 @@ def reveal_dataframe(
     отправляет агрегированное описание колонок в OpenAI-compatible модель.
     Сырые строки датафрейма в модель не отправляются.
     """
+    emit = _build_progress_emitter(progress)
+    _emit_progress(emit, "start", "Проверяю входной датафрейм.")
     if not isinstance(df, pd.DataFrame):
         raise TypeError("reveal_dataframe ожидает pandas DataFrame")
     _validate_input_dataframe_shape(df)
@@ -120,6 +235,7 @@ def reveal_dataframe(
         column_descriptions=column_descriptions,
         research_context=research_context,
     )
+    _emit_progress(emit, "input_contract", "Собрал input contract и пользовательские подсказки.")
     if normalized_context.primary_method and _canonical_method_name(normalized_context.primary_method) not in {
         _canonical_method_name(method) for method in CALCULATION_SUPPORT
     }:
@@ -136,10 +252,13 @@ def reveal_dataframe(
         raise ValueError(
             "confirmatory A/B research_context требует заранее задать primary_estimator."
         )
+    _emit_progress(emit, "profile", "Строю профиль колонок и безопасные агрегаты.")
     profile = _build_profile(df, descriptions)
     profile["context_hints"] = normalized_context.to_dict()
+    _emit_progress(emit, "roles", "Определяю роли колонок и проверяю конфликты.")
     inferred_roles = _infer_roles(profile)
     inferred_roles = _apply_research_context(inferred_roles, profile, normalized_context, input_contract)
+    _emit_progress(emit, "associations", "Считаю безопасные ассоциации и первичные сигналы.")
     associations = _find_associations(df, profile)
 
     llm_markup = None
@@ -150,19 +269,35 @@ def reveal_dataframe(
             base_url=llm_gateway,
             model=model,
         )
+    llm_status = _build_llm_status(resolved_llm_provider)
     if resolved_llm_provider is not None:
-        llm_markup = _ask_llm_for_markup(
-            profile=profile,
-            roles=inferred_roles,
-            associations=associations,
-            llm_provider=resolved_llm_provider,
-        )
-        llm_markup = _sanitize_llm_markup(
-            llm_markup,
-            include_raw_diagnostics=normalized_context.debug_llm_raw_response,
-        )
+        _emit_progress(emit, "llm_preflight", "Проверяю связь с LLM-provider.")
+        llm_status = _run_llm_preflight(resolved_llm_provider)
+        if llm_status.get("preflight_ok"):
+            _emit_progress(emit, "llm_markup", "Запрашиваю LLM-разметку по агрегированному профилю.")
+            llm_markup = _ask_llm_for_markup(
+                profile=profile,
+                roles=inferred_roles,
+                associations=associations,
+                llm_provider=resolved_llm_provider,
+            )
+            llm_markup = _sanitize_llm_markup(
+                llm_markup,
+                include_raw_diagnostics=normalized_context.debug_llm_raw_response,
+            )
+            llm_status = _finalize_llm_status(llm_status, llm_markup)
+        else:
+            _emit_progress(emit, "llm_fallback", "LLM preflight не прошёл; продолжаю детерминированно.")
+            llm_markup = {
+                "provider": llm_status.get("provider", "custom"),
+                "model": llm_status.get("model"),
+                "error": llm_status.get("message", "LLM preflight не прошёл."),
+            }
+            llm_status = _finalize_llm_status(llm_status, llm_markup)
+    llm_structured = _llm_markup_has_structured_content(llm_markup)
 
     research_questions = _sanitize_llm_research_questions(llm_markup, profile)
+    _emit_progress(emit, "research_questions", "Формирую карту исследовательских вопросов.")
     research_specifications = _build_research_specifications(profile, inferred_roles)
     research_specifications = _merge_llm_research_specifications(
         research_specifications,
@@ -182,21 +317,23 @@ def reveal_dataframe(
         research_specifications,
         profile,
         method_safety_matrix,
-        llm_used=bool(llm_markup),
+        llm_status=llm_status,
     )
     research_questions = _audit_research_questions(research_questions, method_safety_matrix)
 
     insights = (
         llm_markup.get("insights", deterministic_insights)
-        if isinstance(llm_markup, dict)
+        if llm_structured and isinstance(llm_markup, dict)
         else deterministic_insights
     )
+    _emit_progress(emit, "pipelines", "Запускаю исследовательские пайплайны и диагностики.")
     research_pipelines = _build_research_pipelines(
         df=df,
         profile=profile,
         roles=roles,
         associations=associations,
     )
+    _emit_progress(emit, "governance", "Применяю матрицу безопасности и publication contract.")
     research_pipelines, method_safety_matrix, method_contracts = _finalize_research_pipelines(
         research_pipelines,
         method_safety_matrix,
@@ -241,7 +378,7 @@ def reveal_dataframe(
     )
     method_cards = (
         llm_markup.get("method_cards", deterministic_method_cards)
-        if isinstance(llm_markup, dict)
+        if llm_structured and isinstance(llm_markup, dict)
         else deterministic_method_cards
     )
     insights = _normalize_insights(insights)
@@ -254,7 +391,7 @@ def reveal_dataframe(
     )
     proposed_next_steps = (
         llm_markup.get("recommended_next_steps")
-        if isinstance(llm_markup, dict) and llm_markup.get("recommended_next_steps")
+        if llm_structured and isinstance(llm_markup, dict) and llm_markup.get("recommended_next_steps")
         else _build_report_next_steps(method_priority, pre_modeling_checklist, profile)
     )
     next_steps = _filter_next_steps_by_safety(
@@ -274,6 +411,7 @@ def reveal_dataframe(
         insights=insights,
         method_priority=method_priority,
     )
+    _emit_progress(emit, "report", "Собираю текстовый и HTML-отчёт.")
     build_info = {
         "library_version": __version__,
         "module_path": str(Path(__file__).resolve()),
@@ -324,6 +462,7 @@ def reveal_dataframe(
         "visual_overview": visual_overview,
         "research_pipelines": research_pipelines,
         "reliability_summary": reliability_summary,
+        "llm_status": llm_status,
         "llm_markup": llm_markup,
         "text": _format_short_text(
             profile=profile,
@@ -337,15 +476,17 @@ def reveal_dataframe(
             pre_modeling_checklist=pre_modeling_checklist,
             next_steps=next_steps,
             micro_study=micro_study,
-            llm_used=bool(llm_markup),
+            llm_status=llm_status,
         ),
     }
 
     report["html"] = _reporting_module.format_html_report(report)
     report = _json_safe(report)
     if html_path:
+        _emit_progress(emit, "write_html", "Сохраняю HTML-отчёт.", path=str(html_path))
         Path(html_path).write_text(report["html"], encoding="utf-8")
 
+    _emit_progress(emit, "done", "Отчёт готов.")
     return report
 
 
@@ -1025,7 +1166,7 @@ def _ensure_research_questions(
     profile: dict[str, Any],
     method_safety_matrix: list[dict[str, Any]],
     *,
-    llm_used: bool,
+    llm_status: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Добавляет deterministic-вопросы, чтобы карта не была пустой без LLM."""
     existing_keys = {
@@ -1044,6 +1185,7 @@ def _ensure_research_questions(
         key = (str(outcome), str(treatment or ""), str(method or ""))
         if key in existing_keys:
             continue
+        deterministic_llm_trace = _deterministic_question_llm_trace(llm_status, specification)
         generated.append(
             {
                 "id": f"rq-auto-{len(generated) + 1}",
@@ -1069,25 +1211,7 @@ def _ensure_research_questions(
                 "missing_data_needed": [],
                 "status": "draft",
                 "source": "deterministic_research_question",
-                "llm_trace": {
-                    "what_llm_saw": "LLM не использовалась; вопрос сформирован по профилю, ролям колонок и ранжированной постановке.",
-                    "what_llm_said": "LLM не использовалась.",
-                    "requested_method": None,
-                    "linked_columns": _dedupe(
-                        [
-                            str(value)
-                            for value in (
-                                specification.get("outcome"),
-                                specification.get("treatment"),
-                                specification.get("time"),
-                                specification.get("entity"),
-                            )
-                            if value
-                        ]
-                    ),
-                    "missing_data_needed": [],
-                    "privacy_boundary": "Вопрос сформирован локально; сырые строки датафрейма не отправлялись во внешнюю модель.",
-                },
+                "llm_trace": deterministic_llm_trace,
                 "safety_note": (
                     "Это автоматическая исследовательская постановка; допустимость результата решает матрица безопасности."
                 ),
@@ -1095,7 +1219,8 @@ def _ensure_research_questions(
                 "specification_rank": specification.get("rank"),
                 "specification_score": specification.get("score"),
                 "specification_reasons": list(specification.get("score_reasons") or [])[:3],
-                "llm_used": llm_used,
+                "llm_used": bool(llm_status.get("used_for_markup")),
+                "llm_status": llm_status,
             }
         )
         if len(generated) >= 3:
@@ -1118,11 +1243,8 @@ def _ensure_research_questions(
                 "status": "needs_data",
                 "source": "deterministic_data_readiness_question",
                 "llm_trace": {
-                    "what_llm_saw": (
-                        "LLM не использовалась; навигатор не нашёл достаточно сильную автоматическую "
-                        "постановку outcome x treatment и предлагает начать с data readiness."
-                    ),
-                    "what_llm_said": "LLM не использовалась.",
+                    "what_llm_saw": _deterministic_no_question_seen_text(llm_status),
+                    "what_llm_said": _deterministic_llm_said_text(llm_status),
                     "requested_method": None,
                     "linked_columns": [],
                     "missing_data_needed": [
@@ -1131,10 +1253,81 @@ def _ensure_research_questions(
                     "privacy_boundary": "Вопрос сформирован локально; сырые строки датафрейма не отправлялись во внешнюю модель.",
                 },
                 "safety_note": "Сначала нужен data contract: что означает строка, что является результатом и что сравниваем.",
-                "llm_used": llm_used,
+                "llm_used": bool(llm_status.get("used_for_markup")),
+                "llm_status": llm_status,
             }
         )
     return [*questions, *generated]
+
+
+def _deterministic_llm_said_text(llm_status: dict[str, Any]) -> str:
+    if not llm_status.get("enabled"):
+        return "LLM не была настроена."
+    if not llm_status.get("preflight_ok"):
+        return "LLM preflight не прошёл; вопрос сформирован локально."
+    if llm_status.get("used_for_markup"):
+        return "LLM дала структурированную разметку, но этот конкретный вопрос достроен локальным навигатором."
+    return "LLM ответила, но не дала пригодный вопрос для этой постановки; вопрос сформирован локально."
+
+
+def _deterministic_question_llm_trace(
+    llm_status: dict[str, Any],
+    specification: dict[str, Any],
+) -> dict[str, Any]:
+    linked_columns = _dedupe(
+        [
+            str(value)
+            for value in (
+                specification.get("outcome"),
+                specification.get("treatment"),
+                specification.get("time"),
+                specification.get("entity"),
+            )
+            if value
+        ]
+    )
+    if not llm_status.get("enabled"):
+        what_was_seen = (
+            "LLM не была настроена; вопрос сформирован по профилю, ролям колонок и ранжированной постановке."
+        )
+    elif llm_status.get("used_for_markup"):
+        what_was_seen = (
+            "LLM-разметка была получена, но этот вопрос сформирован локальным навигатором "
+            "по профилю, ролям колонок и ранжированной постановке."
+        )
+    elif llm_status.get("preflight_ok"):
+        what_was_seen = (
+            "LLM-связь проверена, но структурированного вопроса для этой постановки не было; "
+            "локальный навигатор достроил вопрос по профилю колонок."
+        )
+    else:
+        what_was_seen = (
+            "LLM была настроена, но preflight не прошёл; локальный навигатор продолжил без внешней модели."
+        )
+    return {
+        "what_llm_saw": what_was_seen,
+        "what_llm_said": _deterministic_llm_said_text(llm_status),
+        "requested_method": None,
+        "linked_columns": linked_columns,
+        "missing_data_needed": [],
+        "privacy_boundary": "Для этого вопроса использованы локальные агрегаты; сырые строки датафрейма не отправлялись во внешнюю модель.",
+    }
+
+
+def _deterministic_no_question_seen_text(llm_status: dict[str, Any]) -> str:
+    if not llm_status.get("enabled"):
+        return (
+            "LLM не была настроена; навигатор не нашёл достаточно сильную автоматическую "
+            "постановку outcome x treatment и предлагает начать с data readiness."
+        )
+    if not llm_status.get("preflight_ok"):
+        return (
+            "LLM была настроена, но preflight не прошёл; навигатор продолжил локально и предлагает начать с data readiness."
+        )
+    return (
+        "LLM-связь проверена, но пригодной структурированной постановки не найдено; "
+        "навигатор предлагает начать с data readiness."
+    )
 
 
 def _default_question_method_for_specification(
@@ -4280,13 +4473,14 @@ def _format_short_text(
     pre_modeling_checklist: list[dict[str, str]],
     next_steps: list[str],
     micro_study: dict[str, Any],
-    llm_used: bool,
+    llm_status: dict[str, Any],
 ) -> str:
     possible_methods = [item["method"] for item in methods if item["status"] == "possible"][:8]
+    llm_label = _llm_status_label(llm_status)
     lines = [
         "Краткий отчет Black Box Revelations",
         f"Размер: {profile['rows']} строк x {profile['columns']} колонок.",
-        f"LLM-разметка: {'да' if llm_used else 'нет'}.",
+        f"LLM-статус: {llm_label}.",
         "",
         "Главное:",
         *[f"- {item}" for item in executive_summary],
@@ -4348,6 +4542,16 @@ def _format_short_text(
         f"- {micro_study.get('title', 'начать с простого анализа')}: {micro_study.get('question', '')}",
     ])
     return "\n".join(lines)
+
+
+def _llm_status_label(llm_status: dict[str, Any] | None) -> str:
+    if not isinstance(llm_status, dict) or not llm_status.get("enabled"):
+        return "не настроена"
+    if not llm_status.get("preflight_ok"):
+        return f"preflight не прошёл ({llm_status.get('preflight_status', 'failed')})"
+    if llm_status.get("used_for_markup"):
+        return "preflight ok, структурированная разметка получена"
+    return f"preflight ok, структурированная разметка не использована ({llm_status.get('markup_status', 'unknown')})"
 
 def _rank_candidates(cards: list[dict[str, Any]], score_fn: Any, *, limit: int) -> list[str]:
     scored = [(card["name"], score_fn(card["name"])) for card in cards]

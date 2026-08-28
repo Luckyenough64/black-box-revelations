@@ -74,7 +74,8 @@ def test_no_llm_html_state_explains_deterministic_mode():
     html = report["html"]
 
     assert report["llm_markup"] is None
-    assert "LLM-разметка: нет" in html
+    assert "LLM: не настроена" in html
+    assert report["llm_status"]["enabled"] is False
     assert "детерминированном режиме" in html
     assert "роли, матрица безопасности, пайплайны" in html
 

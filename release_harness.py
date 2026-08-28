@@ -42,6 +42,7 @@ REQUIRED_DOCS = (
     "QUICKSTART.md",
     "ROADMAP.md",
     "docs/releases/v0.2.0.md",
+    "docs/releases/v0.2.1.md",
 )
 REQUIRED_GITHUB_TEMPLATES = (
     ".github/PULL_REQUEST_TEMPLATE.md",

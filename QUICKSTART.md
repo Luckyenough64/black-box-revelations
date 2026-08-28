@@ -41,6 +41,14 @@ report["html"]
 Этот режим полностью локальный. Он строит профиль датафрейма, матрицу безопасности,
 исследовательские пайплайны, publication contract и HTML-отчёт. LLM не нужна.
 
+Если ноутбук долго показывает только `[*]`, включите progress:
+
+```python
+report = reveal_dataframe(df, progress=True)
+```
+
+Так библиотека будет печатать крупные этапы: профиль, роли, LLM preflight, пайплайны, governance и сборку отчёта.
+
 ## 3. Запуск с LLM
 
 Legacy-вариант:
@@ -70,6 +78,12 @@ provider = OpenAICompatibleProvider(
 )
 
 report = reveal_dataframe(df, llm_provider=provider)
+```
+
+Перед основным LLM-запросом библиотека делает preflight. Статус можно проверить так:
+
+```python
+report["llm_status"]
 ```
 
 Сырые строки датафрейма в LLM не отправляются. В prompt попадают названия колонок,

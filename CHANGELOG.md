@@ -9,6 +9,20 @@
 
 Пока нет.
 
+## 0.2.1 - 2026-08-28
+
+### Added
+
+- `progress=True` и `progress=callback` для наблюдаемого запуска в Jupyter и скриптах.
+- LLM preflight перед основным запросом к OpenAI-compatible provider.
+- `llm_status` в report payload и HTML-паспорте отчёта.
+- Отдельная release note `docs/releases/v0.2.1.md`.
+
+### Changed
+
+- Research-question trace теперь различает LLM-сформированные вопросы и локальные deterministic-вопросы при подключенной LLM.
+- Prompt и HTML-формулировки аккуратнее используют термин `treatment`: в русском тексте это фактор сравнения или воздействие, а не медицинское лечение.
+
 ## 0.2.0 - 2026-08-27
 
 ### Added

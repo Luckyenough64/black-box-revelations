@@ -62,3 +62,4 @@ This checklist defines what "near-release" means for the current MVP.
 - `RELIABILITY_ROADMAP.md` marks remaining release blockers honestly.
 - `INDEPENDENT_REVIEW_PASS.md` records the latest independent review verdict and residual risks.
 - `docs/releases/v0.2.0.md` summarizes the current pre-release status, validation commands and known limits.
+- `docs/releases/v0.2.1.md` records the progress-log, LLM preflight and question-trace reliability fix.

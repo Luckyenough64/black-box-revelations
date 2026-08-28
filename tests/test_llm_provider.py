@@ -28,7 +28,18 @@ def test_prompt_uses_aggregated_profile_without_raw_rows():
     assert "агрегированное описание датафрейма" in prompt
     assert "сырые строки" in prompt
     assert "conversion" in prompt
+    assert "фактор сравнения" in prompt
+    assert "не переводи это как медицинское лечение" in prompt
     assert "raw_rows" not in prompt
+
+
+def test_static_provider_preflight_is_available_without_network_call():
+    provider = StaticLLMProvider({"insights": []})
+
+    preflight = provider.preflight()
+
+    assert preflight["ok"] is True
+    assert preflight["provider"] == "static"
 
 
 def test_prompt_includes_user_study_brief_without_raw_rows():

@@ -7,6 +7,9 @@ import pytest
 from validation_harness import (
     REPORT_PIPELINE_EXPECTATIONS,
     SUPPORTED_VALIDATION_METHODS,
+    _build_report_validation_coverage_matrix,
+    _method_decision,
+    _scenario_summary,
     build_report_validation_markdown,
     run_report_validation_harness,
     run_validation_harness,
@@ -53,6 +56,73 @@ def test_validation_harness_has_common_machine_readable_contract():
                 "rejection_rate",
                 "interval_coverage",
             } <= set(scenario)
+
+
+def test_scenario_summary_tracks_bias_coverage_and_type_i_error_contract():
+    summary = _scenario_summary(
+        estimates=[0.0, 0.01, -0.01, 0.02],
+        p_values=[0.50, 0.20, 0.90, 0.40],
+        intervals=[(-0.1, 0.1), (-0.2, 0.2), (-0.3, 0.3), (-0.4, 0.4)],
+        true_effect=0.0,
+        bias_tolerance=0.05,
+    )
+
+    assert summary["replications"] == 4
+    assert summary["bias_passed"] is True
+    assert summary["coverage_passed"] is True
+    assert summary["type_i_error_passed"] is True
+    assert summary["rejection_rate"] == 0.0
+    assert summary["interval_coverage"] == 1.0
+
+
+def test_method_decision_fails_when_any_scenario_or_blocking_check_fails():
+    good_scenario = {
+        "bias_passed": True,
+        "coverage_passed": True,
+        "type_i_error_passed": None,
+        "power_passed": True,
+    }
+    failed_scenario = dict(good_scenario, coverage_passed=False)
+
+    assert _method_decision({"effect": good_scenario}, {"gate": {"passed": True}}) == "passed"
+    assert _method_decision({"effect": failed_scenario}, {"gate": {"passed": True}}) == "failed"
+    assert _method_decision({"effect": good_scenario}, {"gate": {"passed": False}}) == "failed"
+
+
+def test_report_coverage_matrix_counts_ideal_adversarial_and_blocking_codes():
+    matrix = _build_report_validation_coverage_matrix(
+        [
+            {
+                "passed": True,
+                "expectation": {
+                    "method": "A/B Test",
+                    "source": "ideal",
+                    "scenario": "ideal_ab",
+                    "pipeline_id": "ab-test",
+                    "expected_blocking_codes": [],
+                },
+                "pipeline": {"publication_status": "published", "id": "ab-test"},
+            },
+            {
+                "passed": False,
+                "expectation": {
+                    "method": "A/B Test",
+                    "source": "adversarial",
+                    "scenario": "ab_srm_failure",
+                    "pipeline_id": "ab-test",
+                    "expected_blocking_codes": ["sample_ratio_mismatch"],
+                },
+                "pipeline": {"publication_status": "hidden", "id": "ab-test"},
+            },
+        ]
+    )
+
+    row = matrix["A/B Test"]
+    assert row["ideal"] == {"total": 1, "passed": 1, "failed": 0}
+    assert row["adversarial"] == {"total": 1, "passed": 0, "failed": 1}
+    assert row["blocking_codes_checked"] == ["sample_ratio_mismatch"]
+    assert row["publication_statuses_seen"] == ["hidden", "published"]
+    assert row["decision"] == "failed"
 
 
 def test_first_validation_wave_covers_ab_ols_did_and_cox():
