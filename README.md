@@ -68,14 +68,16 @@ pip install -e ".[dev]"
 black-box-revelations-web
 ```
 
-По умолчанию он открывается на `http://127.0.0.1:8765/`, принимает CSV-файл,
-позволяет выбрать разделитель и строит HTML-отчёт без LLM. Лучший формат для
-загрузки: UTF-8 CSV с запятой, плоской структурой и уникальными именами колонок.
+По умолчанию он открывается на `http://127.0.0.1:8765/`, принимает CSV, XLSX/XLS
+или Parquet-файл и строит HTML-отчёт без LLM. Лучший формат для первого запуска:
+UTF-8 CSV с запятой, плоской структурой и уникальными именами колонок.
 Поля для токена и gateway в UI намеренно отсутствуют:
 pre-release интерфейс остаётся локальным no-LLM входом, а LLM-провайдеры
 подключаются через Python API. Подробнее: [LOCAL_WEB_UI.md](LOCAL_WEB_UI.md).
 
 ## Быстрый старт
+
+Самый короткий маршрут для первого запуска: [QUICKSTART.md](QUICKSTART.md).
 
 Без LLM, API-ключа и внешнего gateway:
 
@@ -263,6 +265,7 @@ df_did = make_example_dataframe("difference_in_differences")
 
 - [ALGORITHM_SPECIFICATION.md](ALGORITHM_SPECIFICATION.md) - подробная логика алгоритма, методологические ограничения и визуальная карта полного flow.
 - [AGENTIC_ARCHITECTURE.md](AGENTIC_ARCHITECTURE.md) - границы LLM/agent слоя, traces и validation harness.
+- [QUICKSTART.md](QUICKSTART.md) - запуск за 5 минут: no-LLM, LLM, Web UI и что делать с blocked-методами.
 - [RESEARCH_CONTEXT.md](RESEARCH_CONTEXT.md) - полный справочник по `research_context` и примеры по методам.
 - [NO_LLM_MODE.md](NO_LLM_MODE.md) - как использовать библиотеку без LLM и что при этом сохраняется.
 - [EXAMPLES.md](EXAMPLES.md) - короткие воспроизводимые сценарии запуска.
@@ -271,10 +274,12 @@ df_did = make_example_dataframe("difference_in_differences")
 - [DATA_FLOW.md](DATA_FLOW.md) - поток данных от датафрейма до отчета.
 - [RELIABILITY_ROADMAP.md](RELIABILITY_ROADMAP.md) - надежность, блокировки и план усиления.
 - [ARCHITECTURE_ROADMAP.md](ARCHITECTURE_ROADMAP.md) - план распила монолита.
+- [ROADMAP.md](ROADMAP.md) - ближайшие итерации до следующего pre-release.
 - [SECURITY.md](SECURITY.md) - политика безопасности и приватности.
 - [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) - критерии около-релизного состояния.
 - [INDEPENDENT_REVIEW_PASS.md](INDEPENDENT_REVIEW_PASS.md) - независимый pre-release review-pass.
 - [CHANGELOG.md](CHANGELOG.md) - история изменений.
+- [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md) - релизная заметка для версии `0.2.0`.
 - [CONTRIBUTING.md](CONTRIBUTING.md) - правила contribution и контракт нового метода.
 
 ## Тесты

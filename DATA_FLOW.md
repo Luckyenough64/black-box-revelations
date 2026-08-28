@@ -940,6 +940,13 @@ profile + roles + associations
 -> parse_llm_json_response(...)
 -> sanitize LLM markup
 -> research_questions / insights / method_cards
+-> question_trace:
+   -> what_was_seen
+   -> candidate_methods
+   -> linked_columns
+   -> safety_decision
+   -> what_can_be_checked_now
+   -> what_data_is_needed_next
 -> deterministic safety, routing and governance
 ```
 
@@ -949,3 +956,9 @@ profile + roles + associations
 В prompt не передаются сырые строки датафрейма: только агрегированный профиль колонок, гипотезы ролей и
 верхние ассоциации. LLM может предложить вопросы и формулировки, но не может повысить статус метода,
 обойти blocking reason codes или разрешить публикацию результата.
+
+Если LLM не подключена или не вернула `research_questions`, тот же блок строится
+детерминированно из `research_specifications`. Если сильной постановки нет, отчёт
+создаёт fallback-вопрос про готовность данных: выбрать целевую метрику, единицу
+наблюдения и фактор сравнения. Это нужно, чтобы пользователь не видел пустой блок,
+а получал понятный следующий шаг.

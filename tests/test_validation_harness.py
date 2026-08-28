@@ -2,14 +2,24 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
 from validation_harness import (
     REPORT_PIPELINE_EXPECTATIONS,
     SUPPORTED_VALIDATION_METHODS,
+    build_report_validation_markdown,
     run_report_validation_harness,
     run_validation_harness,
+    write_report_validation_markdown,
     write_report_validation_report,
     write_validation_report,
 )
+
+
+@pytest.fixture(scope="module")
+def report_validation_harness_report():
+    """Один раз строит тяжёлый Report Validation Harness 2.0 для тестового модуля."""
+    return run_report_validation_harness()
 
 
 def test_validation_harness_has_common_machine_readable_contract():
@@ -124,9 +134,8 @@ def test_validation_harness_rejects_unknown_method():
     else:
         raise AssertionError("Неизвестный адаптер validation harness должен отклоняться")
 
-def test_report_validation_harness_20_has_product_level_contract():
-    report = run_report_validation_harness()
-
+def test_report_validation_harness_20_has_product_level_contract(report_validation_harness_report):
+    report = report_validation_harness_report
     assert report["decision"] == "passed"
     assert report["contract_version"] == "2.0"
     assert report["harness_type"] == "report_contract"
@@ -146,8 +155,26 @@ def test_report_validation_harness_20_has_product_level_contract():
         assert family["scenarios"]
 
 
-def test_report_validation_harness_checks_adversarial_blocking_codes():
-    report = run_report_validation_harness()
+def test_report_validation_harness_exposes_method_coverage_matrix(report_validation_harness_report):
+    report = report_validation_harness_report
+    matrix = report["coverage_matrix"]
+
+    assert matrix["A/B Test"]["ideal"] == {"total": 1, "passed": 1, "failed": 0}
+    assert matrix["A/B Test"]["adversarial"] == {"total": 2, "passed": 2, "failed": 0}
+    assert sorted(matrix["A/B Test"]["blocking_codes_checked"]) == [
+        "differential_attrition",
+        "sample_ratio_mismatch",
+    ]
+    assert matrix["Instrumental Variables"]["blocking_codes_checked"] == ["weak_instrument"]
+    assert matrix["Doubly Robust Estimator"]["blocking_codes_checked"] == ["poor_overlap"]
+    assert report["summary"]["ideal_expectations"] > 0
+    assert report["summary"]["adversarial_expectations"] > 0
+    assert "A/B Test" in report["summary"]["methods_with_adversarial_expectations"]
+    assert "weak_instrument" in report["summary"]["blocking_codes_checked"]
+
+
+def test_report_validation_harness_checks_adversarial_blocking_codes(report_validation_harness_report):
+    report = report_validation_harness_report
     scenarios = {
         result["expectation"]["scenario"]: result
         for family in report["families"].values()
@@ -163,8 +190,8 @@ def test_report_validation_harness_checks_adversarial_blocking_codes():
     assert all(item["pipeline"]["publication_status"] == "hidden" for item in scenarios.values())
 
 
-def test_report_validation_harness_covers_nested_table_cells():
-    report = run_report_validation_harness()
+def test_report_validation_harness_covers_nested_table_cells(report_validation_harness_report):
+    report = report_validation_harness_report
     data_quality = report["families"]["data_quality"]["scenarios"][0]
 
     assert data_quality["scenario"] == "nested_sku_like"
@@ -179,3 +206,23 @@ def test_report_validation_harness_report_is_serializable():
 
     assert report["contract_version"] == "2.0"
     assert report["decision"] == "passed"
+
+
+def test_report_validation_harness_markdown_summary_is_serializable(report_validation_harness_report):
+    report = report_validation_harness_report
+    markdown = build_report_validation_markdown(report)
+
+    assert "# Report Validation Harness 2.0" in markdown
+    assert "| Method | Ideal | Adversarial | Blocking codes checked | Decision |" in markdown
+    assert "A/B Test" in markdown
+    assert "sample_ratio_mismatch" in markdown
+    assert "No failed scenarios" in markdown
+
+
+def test_report_validation_harness_writes_markdown_summary():
+    with TemporaryDirectory() as temporary_directory:
+        path = write_report_validation_markdown(Path(temporary_directory) / "report_validation.md")
+        text = path.read_text(encoding="utf-8")
+
+    assert "Report Validation Harness 2.0" in text
+    assert "Method Coverage Matrix" in text

@@ -2378,6 +2378,8 @@ causal designs и общих inference helpers. Прямые pandas `nunique/uni
 
 - `run_validation_harness()` — численный стенд версии 1.0: bias, coverage, power, type I error, reference checks и assumption stress tests для оценивателей.
 - `run_report_validation_harness()` — продуктовый стенд версии 2.0: проверка того, что готовый `reveal_dataframe()`-отчёт выбирает ожидаемый пайплайн, правильно останавливает опасные методы, публикует или скрывает результат по governance-контракту и не ломается на грязных табличных формах.
+- `coverage_matrix` — краткая машиночитаемая матрица по методам: сколько ideal/adversarial ожиданий покрыто, какие blocking codes проверены, какие publication statuses встретились и какие сценарии упали.
+- `write_report_validation_markdown()` — человекочитаемая Markdown-сводка той же матрицы для релизных заметок, Confluence или ручного review.
 
 Контракт 2.0 задаётся через `ReportPipelineExpectation`:
 
@@ -2397,12 +2399,18 @@ causal designs и общих inference helpers. Прямые pandas `nunique/uni
 
 Практический смысл: перед распилом HTML, routing или методных модулей мы проверяем не только то, что отдельные функции считают числа, но и то, что весь отчёт остаётся честным, интерпретируемым и безопасным.
 
+Coverage matrix не заменяет сами scenario details. Она нужна как верхний слой контроля:
+быстро увидеть, какие методы имеют happy-path проверку, какие имеют adversarial-проверку,
+какие machine-readable blocking codes реально покрыты тестом и где после изменения кода
+сломался ожидаемый маршрут.
+
 ### 47.1. HTML UX-инварианты
 
 Report Validation Harness 2.0 дополнительно проверяет базовую продуктовую форму HTML-отчёта:
 
 - присутствует верхняя навигация `report-nav`;
 - есть стабильные anchors `overview`, `data`, `questions`, `methods`, `pipelines`, `diagnostics`, `glossary`;
+- карта исследовательских вопросов показывает `Почему появился этот вопрос`, `Что можно проверить сейчас` и `Какой датафрейм нужен дальше`;
 - отчёты с пайплайнами показывают пайплайны во вкладках;
 - таблицы находятся внутри responsive `table-wrap`;
 - статусы визуально представлены через badge-контракт;
@@ -2412,6 +2420,33 @@ Report Validation Harness 2.0 дополнительно проверяет ба
   `Шаблон для старта` и `make_example_dataframe(...)`.
 
 Эти проверки не оценивают художественный вкус и не заменяют ручной просмотр боевых отчётов. Их задача — не дать будущим изменениям сломать навигацию, читаемость и базовую layout-безопасность.
+
+## 48.2. Контракт `question_trace`
+
+Каждый элемент `report["research_questions"]` после safety-аудита получает поле
+`question_trace`. Это человекочитаемая цепочка доверия:
+
+| Поле | Значение |
+| --- | --- |
+| `what_was_seen` | Что увидела LLM или deterministic-навигация в агрегированном профиле. |
+| `question` | Сам исследовательский вопрос. |
+| `candidate_methods` | До трёх методов-кандидатов, которые можно рассматривать для вопроса. |
+| `linked_columns` | Только реальные колонки датафрейма, прошедшие whitelist. |
+| `safety_decision` | Метод, решение матрицы, статус вопроса, что можно и нельзя говорить. |
+| `what_can_be_checked_now` | Практическое действие в текущем датафрейме. |
+| `what_data_is_needed_next` | Какие поля, уровень строки или внешние правила нужны дальше. |
+| `data_shape_hint` | Минимальная структура, пример колонок и найденные похожие поля из safety matrix. |
+| `privacy_boundary` | Напоминание, что trace строится без сырых строк датафрейма. |
+
+Если LLM не подключена или не вернула вопросов, навигатор создаёт deterministic-вопросы
+из лучших `research_specifications`. Если даже сильной постановки `outcome x treatment`
+нет, создаётся fallback-вопрос про data readiness: сначала выбрать целевую метрику,
+единицу наблюдения и потенциальный фактор сравнения. Это делает HTML-карту вопросов
+полезной и в no-LLM режиме.
+
+Важно: `question_trace` не повышает статус метода и не разрешает публикацию результата.
+Он только объясняет маршрут мышления: данные -> вопрос -> safety matrix -> следующий
+датафрейм.
 
 ## 49. Визуальная карта полного алгоритма
 
@@ -2440,8 +2475,9 @@ flowchart TD
     J --> L["LLM-разметка<br/>column_markup, insights,<br/>research_questions, method_cards"]
     L --> M["Санитизация LLM-ответа<br/>JSON parse, whitelist колонок,<br/>очистка технических JSON-path"]
     M --> H
+    H --> H2["question_trace<br/>что увидели, вопрос,<br/>что можно проверить сейчас,<br/>какой датафрейм нужен дальше"]
 
-    H --> N["Method safety matrix<br/>ready / draft / blocked"]
+    H2 --> N["Method safety matrix<br/>ready / draft / blocked"]
     N --> O["Подсказки формы данных<br/>какой датафрейм нужен методу"]
     N --> P["Построение research pipelines<br/>A/B, OLS, Logit, Poisson, DiD/TWFE,<br/>PSM/IPTW/DR/DML, IV/RD/ITS/Synth,<br/>KM/Cox"]
 
@@ -2476,7 +2512,7 @@ flowchart TD
     classDef harness fill:#f2f2f2,stroke:#aaaaaa,color:#102033;
 
     class A,B,C input;
-    class D,E,F,G,H deterministic;
+    class D,E,F,G,H,H2 deterministic;
     class I,J,K,L,M llm;
     class N,O,P,Q,R,S,T,U,V,W,X,Y safety;
     class Z,AA,AB,AC,AD report;

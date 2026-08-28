@@ -28,6 +28,7 @@ This checklist defines what "near-release" means for the current MVP.
 - Unit tests pass.
 - Boundary tests for safe table operations pass.
 - Validation harness reports are regenerated after behavior changes.
+- Report Validation Harness 2.0 exposes a method coverage matrix and Markdown summary for release review.
 - Agent validation harness passes after LLM/prompt/report-trace changes.
 - Independent review pass is refreshed after release-surface, safety or reporting changes.
 - Ideal and adversarial synthetic reports are rebuilt after major methodology or reporting changes.
@@ -42,10 +43,13 @@ This checklist defines what "near-release" means for the current MVP.
 - `pyproject.toml` includes every runtime module used by the flat-module distribution.
 - `openai` stays optional under the `llm` extra.
 - Optional statistical backends stay documented and covered by fallback tests.
+- GitHub issue and PR templates exist and remind contributors not to publish private datasets, tokens or internal gateway URLs.
 
 ## Documentation
 
 - `README.md` explains quick start, LLM configuration and safe interpretation.
+- `ROADMAP.md` explains the near-term plan and explicitly defers new methods, hosted service and wiki-as-source-of-truth work.
+- `QUICKSTART.md` gives a 5-minute first-run path for no-LLM, LLM and local Web UI usage.
 - `AGENTIC_ARCHITECTURE.md` explains agent roles, traces and the no-bypass rule for the publication contract.
 - `ALGORITHM_SPECIFICATION.md` matches the actual method gates.
 - `RESEARCH_CONTEXT.md` documents supported context fields and method-specific examples.
@@ -57,3 +61,4 @@ This checklist defines what "near-release" means for the current MVP.
 - `DATA_FLOW.md` matches the actual pipeline.
 - `RELIABILITY_ROADMAP.md` marks remaining release blockers honestly.
 - `INDEPENDENT_REVIEW_PASS.md` records the latest independent review verdict and residual risks.
+- `docs/releases/v0.2.0.md` summarizes the current pre-release status, validation commands and known limits.

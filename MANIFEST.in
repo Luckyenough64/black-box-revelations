@@ -4,6 +4,8 @@ include SECURITY.md
 include RELEASE_CHECKLIST.md
 include CHANGELOG.md
 include CONTRIBUTING.md
+include QUICKSTART.md
+include ROADMAP.md
 include EXAMPLES.md
 include AGENTIC_ARCHITECTURE.md
 include DATA_SHAPE_EXAMPLES.md
@@ -16,6 +18,7 @@ include DATA_FLOW.md
 include RELIABILITY_ROADMAP.md
 include ARCHITECTURE_ROADMAP.md
 include SYSTEM_DESIGN_REVIEW.md
+recursive-include docs/releases *.md
 recursive-include docs/assets *.svg
 
 global-exclude __pycache__

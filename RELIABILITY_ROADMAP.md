@@ -497,6 +497,10 @@ validation harness и release harness проходят, а дальнейшие 
 - Покрыты adversarial-остановки: weak IV, one-sided RD, short post-period ITS, Synthetic Control без доноров, DML без остаточной вариации, poor overlap, A/B SRM и differential attrition.
 - Добавлен data-quality сценарий для SKU-like датафрейма со списками и numpy-массивами внутри ячеек.
 - Добавлен writer `write_report_validation_report()` для сохранения `outputs/validation/report_validation_harness.json`.
+- Добавлена `coverage_matrix`: компактное покрытие по методам, ideal/adversarial сценариям,
+  проверенным blocking codes, publication statuses и упавшим сценариям.
+- Добавлен writer `write_report_validation_markdown()` для сохранения
+  `outputs/validation/report_validation_harness.md`.
 - Тесты `tests/test_validation_harness.py` теперь проверяют оба слоя: старый численный контракт 1.0 и новый report contract 2.0.
 
 Reliability-смысл шага: дальнейшие изменения HTML, routing, safety и распил методных модулей теперь можно проверять не только unit-тестами, но и поведением всего отчёта на эталонных и опасных сценариях.
@@ -531,3 +535,20 @@ Reliability-смысл шага: LLM-подключение стало расш�
 - Добавлены reporting-тесты на навигацию и связку HTML UX checks с `run_report_validation_harness()`.
 
 Reliability-смысл шага: визуальный слой стал проверяемым продуктовым контрактом. HTML всё ещё не принимает методологических решений, но теперь его читаемость, навигация и базовая layout-безопасность защищены тестами и report validation harness.
+
+## Завершённый этап: Research-question trace и data-needed UX
+
+- Каждый `research_question` после safety-аудита получает `question_trace`.
+- Trace показывает цепочку: что увидела LLM или deterministic-навигация, какой вопрос
+  сформулирован, какие методы-кандидаты есть, что разрешила safety matrix, что можно
+  проверить сейчас и какой датафрейм нужен дальше.
+- No-LLM режим больше не оставляет пустую карту вопросов: если LLM не подключена,
+  вопросы строятся из `research_specifications`; если постановки нет, создаётся
+  data-readiness вопрос.
+- HTML-карточки вопросов получили сюжетный слой `Почему появился этот вопрос`,
+  `Что можно проверить сейчас`, `Что разрешила матрица`, `Какой датафрейм нужен дальше`.
+- Report Validation Harness 2.0 теперь проверяет наличие этих UX-инвариантов.
+
+Reliability-смысл шага: LLM и deterministic-навигация стали объяснимыми для пользователя.
+Отчёт показывает не только рекомендацию, но и происхождение вопроса, разрешённую
+интерпретацию и следующий data collection шаг.

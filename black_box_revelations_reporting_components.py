@@ -160,6 +160,12 @@ def _research_questions_html(questions: list[dict[str, Any]]) -> str:
         "needs_data": "нужны данные",
         "blocked": "остановлено",
     }
+    deterministic_only = all(str(item.get("source", "")).startswith("deterministic") for item in questions)
+    mode_note = (
+        "Вопросы сформированы в детерминированном режиме: роли, матрица безопасности, пайплайны и ограничения интерпретации построены без внешней модели."
+        if deterministic_only
+        else "Это слой идей: LLM формулирует вопросы, а расчёты и интерпретации всё равно проходят через матрицу безопасности."
+    )
     groups = []
     for status in ("ready", "draft", "needs_data", "blocked"):
         items = [item for item in questions if item.get("status") == status]
@@ -181,7 +187,17 @@ def _research_questions_html(questions: list[dict[str, Any]]) -> str:
             missing_html = "".join(f"<li>{escape(str(value))}</li>" for value in missing[:3])
             llm_trace = item.get("llm_trace") or {}
             safety_trace = item.get("safety_trace") or {}
+            question_trace = item.get("question_trace") or {}
+            next_data = question_trace.get("what_data_is_needed_next") or missing
+            next_data_html = "".join(f"<li>{escape(str(value))}</li>" for value in next_data[:4])
+            can_check_now = question_trace.get("what_can_be_checked_now") or item.get("method_gate") or item.get("safety_note") or ""
+            candidate_methods = question_trace.get("candidate_methods") or [item.get("method")]
+            candidate_methods_text = ", ".join(str(value) for value in candidate_methods if value) or "нужно сопоставить с методом"
+            shape_hint = question_trace.get("data_shape_hint") or {}
+            minimum_structure = shape_hint.get("minimum_structure") or []
+            minimum_structure_html = "".join(f"<li>{escape(_plain_method_text(str(value)))}</li>" for value in minimum_structure[:3])
             trace_payload = {
+                "question_trace": question_trace,
                 "llm_trace": llm_trace,
                 "safety_trace": safety_trace,
             }
@@ -189,25 +205,34 @@ def _research_questions_html(questions: list[dict[str, Any]]) -> str:
             cards.append(
                 '<div class="check-item">'
                 f'<div class="card-title">{escape(str(item.get("question", "")))}</div>'
-                f'<p><strong>Метод-кандидат:</strong> {escape(str(item.get("method") or "не задан"))}</p>'
+                f'<p><strong>Методы-кандидаты:</strong> {escape(candidate_methods_text)}</p>'
                 f'<p><strong>Колонки:</strong> {escape(", ".join(columns) if columns else "нужно уточнить")}</p>'
                 f'<p>{escape(str(item.get("business_value") or ""))}</p>'
+                '<div class="question-story">'
+                '<div class="card-title">Почему появился этот вопрос</div>'
+                f'<p>{escape(str(question_trace.get("what_was_seen") or llm_trace.get("what_llm_saw") or "Навигатор увидел профиль колонок и возможную исследовательскую постановку."))}</p>'
+                "</div>"
                 '<div class="trace-grid">'
                 '<div class="trace-cell">'
-                '<strong>Что увидела LLM</strong>'
-                f'<p>{escape(str(llm_trace.get("what_llm_saw") or "нет отдельного объяснения"))}</p>'
-                "</div>"
-                '<div class="trace-cell">'
-                '<strong>Что сказала LLM</strong>'
-                f'<p>{escape(str(llm_trace.get("what_llm_said") or item.get("question") or ""))}</p>'
+                '<strong>Что можно проверить сейчас</strong>'
+                f'<p>{escape(_plain_method_text(str(can_check_now)))}</p>'
                 "</div>"
                 '<div class="trace-cell">'
                 '<strong>Что разрешила матрица</strong>'
-                f'<p>{escape(str(safety_trace.get("allowed_to_say") or item.get("method_gate") or item.get("safety_note") or ""))}</p>'
+                f'<p>{escape(str(safety_trace.get("allowed_to_say") or (question_trace.get("safety_decision") or {}).get("allowed_to_say") or item.get("method_gate") or ""))}</p>'
                 "</div>"
-                "</div>"
-                f'<p class="muted">{escape(str(item.get("method_gate") or item.get("safety_note") or ""))}</p>'
-                + (f'<ul class="muted">{missing_html}</ul>' if missing_html else "")
+                '<div class="trace-cell">'
+                '<strong>Какой датафрейм нужен дальше</strong>'
+                + (f'<ul>{next_data_html}</ul>' if next_data_html else '<p>Подтвердить уровень строки и момент измерения колонок.</p>')
+                + "</div>"
+                + "</div>"
+                + (
+                    '<div class="note"><strong>Минимальная структура</strong>'
+                    f'<ul>{minimum_structure_html}</ul></div>'
+                    if minimum_structure_html
+                    else ""
+                )
+                + f'<p class="muted">{escape(str(item.get("method_gate") or item.get("safety_note") or ""))}</p>'
                 + (
                     '<details class="trace-details">'
                     "<summary>Показать технический слой</summary>"
@@ -224,7 +249,7 @@ def _research_questions_html(questions: list[dict[str, Any]]) -> str:
             + "</div></div>"
         )
     return (
-        '<p class="muted">Это слой идей: LLM формулирует вопросы, а расчёты и интерпретации всё равно проходят через матрицу безопасности.</p>'
+        f'<p class="muted">{escape(mode_note)}</p>'
         + "".join(groups)
     )
 
@@ -1166,4 +1191,3 @@ def _column_row(card: dict[str, Any]) -> str:
         f"<td>{escape(stats_text or '—')}</td>"
         "</tr>"
     )
-

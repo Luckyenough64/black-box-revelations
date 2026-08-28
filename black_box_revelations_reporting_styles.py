@@ -273,12 +273,27 @@ def html_styles() -> str:
       gap: 10px;
       margin-top: 12px;
     }
+    .question-story {
+      margin-top: 10px;
+      padding: 12px;
+      border: 1px solid #c7d4f6;
+      border-radius: 8px;
+      background: #f5f8ff;
+    }
+    .question-story p {
+      margin-bottom: 0;
+      color: #23324a;
+    }
     .trace-cell {
       border: 1px solid var(--line);
       border-radius: 8px;
       padding: 10px;
       background: #fafbfc;
       min-width: 0;
+    }
+    .trace-cell ul {
+      margin: 0;
+      padding-left: 18px;
     }
     .trace-cell strong {
       display: block;

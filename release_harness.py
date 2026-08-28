@@ -18,7 +18,7 @@ except ModuleNotFoundError:  # pragma: no cover - ветка нужна для P
 
 import black_box_revelations as bbr
 from agent_validation import write_agent_validation_report
-from validation_harness import write_report_validation_report, write_validation_report
+from validation_harness import write_report_validation_markdown, write_report_validation_report, write_validation_report
 
 
 ROOT = Path(__file__).resolve().parent
@@ -39,6 +39,16 @@ REQUIRED_DOCS = (
     "LOCAL_WEB_UI.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
+    "QUICKSTART.md",
+    "ROADMAP.md",
+    "docs/releases/v0.2.0.md",
+)
+REQUIRED_GITHUB_TEMPLATES = (
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/ISSUE_TEMPLATE/bug_report.md",
+    ".github/ISSUE_TEMPLATE/method_safety_issue.md",
+    ".github/ISSUE_TEMPLATE/report_ux_issue.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
 )
 REQUIRED_README_MARKERS = (
     "## TL;DR",
@@ -48,6 +58,7 @@ REQUIRED_README_MARKERS = (
     "LOCAL_WEB_UI.md",
     "RESEARCH_CONTEXT.md",
     "NO_LLM_MODE.md",
+    "ROADMAP.md",
     "## Требования к входному датафрейму",
     "## LLM через OpenAI-compatible gateway",
     "## Как читать результат",
@@ -58,7 +69,10 @@ REQUIRED_MANIFEST_MARKERS = (
     "include LICENSE",
     "include CHANGELOG.md",
     "include CONTRIBUTING.md",
+    "include QUICKSTART.md",
+    "include ROADMAP.md",
     "include INDEPENDENT_REVIEW_PASS.md",
+    "recursive-include docs/releases *.md",
     "include LOCAL_WEB_UI.md",
     "recursive-include docs/assets *.svg",
     "prune outputs",
@@ -160,6 +174,25 @@ def _check_optional_llm_dependency() -> ReleaseCheck:
 def _check_docs_exist() -> ReleaseCheck:
     missing = [name for name in REQUIRED_DOCS if not (ROOT / name).exists()]
     return ReleaseCheck("required_docs_exist", not missing, {"missing_docs": missing})
+
+
+def _check_github_templates_exist() -> ReleaseCheck:
+    missing = [name for name in REQUIRED_GITHUB_TEMPLATES if not (ROOT / name).exists()]
+    template_text = "\n".join(
+        (ROOT / name).read_text(encoding="utf-8") for name in REQUIRED_GITHUB_TEMPLATES if (ROOT / name).exists()
+    )
+    required_markers = (
+        "Приватность",
+        "токен",
+        "publication contract",
+        "синтет",
+    )
+    missing_markers = [marker for marker in required_markers if marker not in template_text]
+    return ReleaseCheck(
+        "github_templates_exist",
+        not missing and not missing_markers,
+        {"missing_templates": missing, "missing_markers": missing_markers},
+    )
 
 
 def _check_readme_contract() -> ReleaseCheck:
@@ -277,6 +310,7 @@ def run_release_harness(
         _check_packaged_modules(),
         _check_optional_llm_dependency(),
         _check_docs_exist(),
+        _check_github_templates_exist(),
         _check_readme_contract(),
         _check_security_doc_contract(),
         _check_license_exists(),
@@ -304,12 +338,13 @@ def run_release_harness(
         )
     if run_report_validation:
         path = write_report_validation_report()
+        markdown_path = write_report_validation_markdown()
         report = json.loads(path.read_text(encoding="utf-8"))
         checks.append(
             ReleaseCheck(
                 "report_validation_harness",
                 report.get("decision") == "passed",
-                {"path": str(path), "decision": report.get("decision")},
+                {"path": str(path), "markdown_path": str(markdown_path), "decision": report.get("decision")},
             )
         )
     if run_agent_validation:

@@ -177,6 +177,13 @@ def reveal_dataframe(
     deterministic_insights = _build_deterministic_insights(profile, roles, associations)
     method_safety_matrix = _build_method_safety_matrix(profile, roles)
     pre_modeling_checklist = _build_pre_modeling_checklist(profile, roles, associations)
+    research_questions = _ensure_research_questions(
+        research_questions,
+        research_specifications,
+        profile,
+        method_safety_matrix,
+        llm_used=bool(llm_markup),
+    )
     research_questions = _audit_research_questions(research_questions, method_safety_matrix)
 
     insights = (
@@ -998,6 +1005,7 @@ def _audit_research_questions(
             question["method_decision"] = "not_mapped"
             question["method_gate"] = "Метод не сопоставлен с текущей матрицей; вопрос остаётся навигационным."
             question["safety_trace"] = _research_question_safety_trace(question, "not_mapped")
+            question["question_trace"] = _research_question_trace(question, None)
             continue
         decision = str(safety.get("decision", "draft"))
         question["method_decision"] = decision
@@ -1007,7 +1015,156 @@ def _audit_research_questions(
         elif decision == "blocked":
             question["status"] = "blocked" if question.get("status") != "needs_data" else "needs_data"
         question["safety_trace"] = _research_question_safety_trace(question, decision)
+        question["question_trace"] = _research_question_trace(question, safety)
     return questions
+
+
+def _ensure_research_questions(
+    questions: list[dict[str, Any]],
+    research_specifications: list[dict[str, Any]],
+    profile: dict[str, Any],
+    method_safety_matrix: list[dict[str, Any]],
+    *,
+    llm_used: bool,
+) -> list[dict[str, Any]]:
+    """Добавляет deterministic-вопросы, чтобы карта не была пустой без LLM."""
+    existing_keys = {
+        (str(item.get("outcome") or ""), str(item.get("treatment") or ""), str(item.get("method") or ""))
+        for item in questions
+    }
+    generated: list[dict[str, Any]] = []
+    for specification in research_specifications:
+        if not specification.get("selected_for_calculation"):
+            continue
+        outcome = specification.get("outcome")
+        if not outcome:
+            continue
+        method = _default_question_method_for_specification(specification, method_safety_matrix)
+        treatment = specification.get("treatment")
+        key = (str(outcome), str(treatment or ""), str(method or ""))
+        if key in existing_keys:
+            continue
+        generated.append(
+            {
+                "id": f"rq-auto-{len(generated) + 1}",
+                "question": _deterministic_question_text(specification, method),
+                "business_value": "Помогает выбрать первый проверяемый маршрут по текущей форме данных.",
+                "method": method,
+                "outcome": str(outcome),
+                "treatment": str(treatment) if treatment else None,
+                "time": specification.get("time"),
+                "entity": specification.get("entity"),
+                "needed_columns": _dedupe(
+                    [
+                        str(value)
+                        for value in (
+                            specification.get("outcome"),
+                            specification.get("treatment"),
+                            specification.get("time"),
+                            specification.get("entity"),
+                        )
+                        if value
+                    ]
+                ),
+                "missing_data_needed": [],
+                "status": "draft",
+                "source": "deterministic_research_question",
+                "llm_trace": {
+                    "what_llm_saw": "LLM не использовалась; вопрос сформирован по профилю, ролям колонок и ранжированной постановке.",
+                    "what_llm_said": "LLM не использовалась.",
+                    "requested_method": None,
+                    "linked_columns": _dedupe(
+                        [
+                            str(value)
+                            for value in (
+                                specification.get("outcome"),
+                                specification.get("treatment"),
+                                specification.get("time"),
+                                specification.get("entity"),
+                            )
+                            if value
+                        ]
+                    ),
+                    "missing_data_needed": [],
+                    "privacy_boundary": "Вопрос сформирован локально; сырые строки датафрейма не отправлялись во внешнюю модель.",
+                },
+                "safety_note": (
+                    "Это автоматическая исследовательская постановка; допустимость результата решает матрица безопасности."
+                ),
+                "specification_id": specification.get("specification_id"),
+                "specification_rank": specification.get("rank"),
+                "specification_score": specification.get("score"),
+                "specification_reasons": list(specification.get("score_reasons") or [])[:3],
+                "llm_used": llm_used,
+            }
+        )
+        if len(generated) >= 3:
+            break
+    if not questions and not generated:
+        generated.append(
+            {
+                "id": "rq-auto-1",
+                "question": "С какой описательной проверки лучше начать, прежде чем выбирать причинный метод?",
+                "business_value": "Помогает не перескакивать к сложным моделям, если структура датафрейма ещё не поддерживает строгий дизайн.",
+                "method": "Descriptive EDA",
+                "outcome": None,
+                "treatment": None,
+                "time": None,
+                "entity": None,
+                "needed_columns": [],
+                "missing_data_needed": [
+                    "Выбрать целевую метрику, единицу наблюдения и потенциальный фактор сравнения."
+                ],
+                "status": "needs_data",
+                "source": "deterministic_data_readiness_question",
+                "llm_trace": {
+                    "what_llm_saw": (
+                        "LLM не использовалась; навигатор не нашёл достаточно сильную автоматическую "
+                        "постановку outcome x treatment и предлагает начать с data readiness."
+                    ),
+                    "what_llm_said": "LLM не использовалась.",
+                    "requested_method": None,
+                    "linked_columns": [],
+                    "missing_data_needed": [
+                        "Выбрать целевую метрику, единицу наблюдения и потенциальный фактор сравнения."
+                    ],
+                    "privacy_boundary": "Вопрос сформирован локально; сырые строки датафрейма не отправлялись во внешнюю модель.",
+                },
+                "safety_note": "Сначала нужен data contract: что означает строка, что является результатом и что сравниваем.",
+                "llm_used": llm_used,
+            }
+        )
+    return [*questions, *generated]
+
+
+def _default_question_method_for_specification(
+    specification: dict[str, Any],
+    method_safety_matrix: list[dict[str, Any]],
+) -> str:
+    """Выбирает понятный стартовый метод для вопроса, не обходя safety matrix."""
+    outcome_family = str(specification.get("outcome_family") or "")
+    preferred = (
+        "Logistic Regression"
+        if outcome_family == "binary"
+        else "Poisson Regression"
+        if outcome_family == "count"
+        else "OLS"
+    )
+    decisions = {str(item.get("method")): str(item.get("decision")) for item in method_safety_matrix}
+    if decisions.get(preferred) != "blocked":
+        return preferred
+    for fallback in ("Confidence Intervals", "Descriptive EDA", "Correlation Screening"):
+        if decisions.get(fallback) != "blocked":
+            return fallback
+    return preferred
+
+
+def _deterministic_question_text(specification: dict[str, Any], method: str) -> str:
+    outcome = specification.get("outcome") or "целевая метрика"
+    treatment = specification.get("treatment")
+    if treatment:
+        return f"Как {treatment!r} связано с {outcome!r}, и можно ли это проверить методом {method}?"
+    return f"Что объясняет или предсказывает {outcome!r}, и какой первый безопасный анализ можно запустить?"
 
 
 def _research_question_safety_trace(question: dict[str, Any], decision: str) -> dict[str, Any]:
@@ -1025,6 +1182,87 @@ def _research_question_safety_trace(question: dict[str, Any], decision: str) -> 
         "allowed_to_say": allowed_by_decision.get(decision, allowed_by_decision["draft"]),
         "forbidden_to_say": "Не трактовать LLM-вопрос как доказанный эффект, причинный вывод или готовую рекомендацию без расчётного пайплайна.",
     }
+
+
+def _research_question_trace(question: dict[str, Any], safety: dict[str, Any] | None) -> dict[str, Any]:
+    """Строит человекочитаемую цепочку: данные -> вопрос -> safety -> следующий датафрейм."""
+    llm_trace = question.get("llm_trace") or {}
+    safety_trace = question.get("safety_trace") or {}
+    data_needed = safety.get("data_needed") if safety else {}
+    next_dataframe_steps = [
+        _short_clean_text(item, limit=180)
+        for item in _as_list((data_needed or {}).get("next_dataframe_steps"))
+    ]
+    next_dataframe_steps = [item for item in next_dataframe_steps if item]
+    missing = [
+        _short_clean_text(item, limit=180)
+        for item in _as_list(question.get("missing_data_needed"))
+    ]
+    missing = [item for item in missing if item]
+    linked_columns = _dedupe(
+        [
+            str(value)
+            for value in (
+                question.get("outcome"),
+                question.get("treatment"),
+                question.get("time"),
+                question.get("entity"),
+                *(_as_list(question.get("needed_columns"))),
+            )
+            if value
+        ]
+    )
+    candidate_methods = _dedupe(
+        [
+            str(value)
+            for value in (
+                question.get("method"),
+                *((data_needed or {}).get("candidate_methods", []) if isinstance(data_needed, dict) else []),
+            )
+            if value
+        ]
+    )[:3]
+    can_check_now = _research_question_current_action(question, safety)
+    data_needed_next = missing or next_dataframe_steps or [
+        "Подтвердить уровень строки, момент измерения колонок и бизнес-смысл воздействия до интерпретации результата."
+    ]
+    return {
+        "what_was_seen": llm_trace.get("what_llm_saw")
+        or "Навигатор увидел профиль колонок, роли и текущую форму датафрейма.",
+        "question": question.get("question"),
+        "candidate_methods": candidate_methods,
+        "linked_columns": linked_columns,
+        "safety_decision": {
+            "method": question.get("method"),
+            "decision": question.get("method_decision", "not_mapped"),
+            "status": question.get("status"),
+            "allowed_to_say": safety_trace.get("allowed_to_say"),
+            "forbidden_to_say": safety_trace.get("forbidden_to_say"),
+        },
+        "what_can_be_checked_now": can_check_now,
+        "what_data_is_needed_next": data_needed_next[:4],
+        "data_shape_hint": {
+            "minimum_structure": list((data_needed or {}).get("minimum_structure") or [])[:4],
+            "example_columns": list((data_needed or {}).get("example_columns") or [])[:8],
+            "current_columns_found": list((data_needed or {}).get("current_columns_found") or [])[:8],
+        },
+        "privacy_boundary": llm_trace.get("privacy_boundary")
+        or "Trace строится из очищенного профиля и не содержит сырых строк датафрейма.",
+    }
+
+
+def _research_question_current_action(question: dict[str, Any], safety: dict[str, Any] | None) -> str:
+    decision = str(question.get("method_decision") or (safety or {}).get("decision") or "not_mapped")
+    method = str(question.get("method") or "метод")
+    if question.get("status") == "needs_data":
+        return "Сейчас это идея для сбора данных: не запускать как результат, пока не появятся недостающие поля или внешний дизайн."
+    if decision == "ready":
+        return f"Можно запустить {method} как стартовую проверку и читать результат только в рамках publication contract."
+    if decision == "draft":
+        return f"Можно подготовить {method}, но сначала пройти диагностики из матрицы безопасности."
+    if decision == "blocked":
+        return f"{method} пока не запускать как публикуемый результат; сначала собрать или подтвердить недостающую структуру данных."
+    return "Можно сохранить вопрос в backlog и сопоставить его с поддерживаемым методом или более простой описательной проверкой."
 
 
 def _known_column_or_none(value: Any, known_columns: set[str]) -> str | None:

@@ -62,6 +62,11 @@ def test_function_accepts_dataframe_and_builds_compact_report():
     assert report["visual_overview"]["kinds"]
     assert report["research_pipelines"]
     assert report["research_pipelines"][0]["result_table"]
+    assert report["research_questions"]
+    assert report["research_questions"][0]["source"] == "deterministic_research_question"
+    assert report["research_questions"][0]["question_trace"]["what_was_seen"]
+    assert report["research_questions"][0]["question_trace"]["what_can_be_checked_now"]
+    assert report["research_questions"][0]["question_trace"]["what_data_is_needed_next"]
     assert "Главное" in report["text"]
     assert "Как система поняла данные" in report["text"]
     assert "Как применить методы" in report["text"]
@@ -82,6 +87,10 @@ def test_function_accepts_dataframe_and_builds_compact_report():
     assert "pipeline-tab-1" in report["html"]
     assert "safety-grid" in report["html"]
     assert "Исследовательские направления" in report["html"]
+    assert "Карта исследовательских вопросов" in report["html"]
+    assert "Почему появился этот вопрос" in report["html"]
+    assert "Что можно проверить сейчас" in report["html"]
+    assert "Какой датафрейм нужен дальше" in report["html"]
     assert "Спецификация:" in report["html"]
     assert "Приоритеты методов" in report["html"]
     assert "Предполагаемые роли колонок" in report["html"]
@@ -635,7 +644,10 @@ def test_reveal_dataframe_accepts_explicit_llm_provider():
     assert report["research_questions"][0]["outcome"] == "target_metric"
     assert report["research_questions"][0]["llm_trace"]["what_llm_saw"].startswith("LLM увидела")
     assert report["research_questions"][0]["safety_trace"]["allowed_to_say"]
-    assert "Что увидела LLM" in report["html"]
+    assert report["research_questions"][0]["question_trace"]["candidate_methods"] == ["OLS"]
+    assert "Почему появился этот вопрос" in report["html"]
+    assert "Что можно проверить сейчас" in report["html"]
+    assert "Какой датафрейм нужен дальше" in report["html"]
     assert "Что разрешила матрица" in report["html"]
     assert "технический слой" in report["html"]
     assert provider.calls[0]["schema_name"] == "dataframe_markup"
@@ -720,6 +732,49 @@ def test_llm_research_questions_are_sanitized_to_known_columns():
     assert "сырых строк" in questions[0]["llm_trace"]["privacy_boundary"]
     assert questions[1]["outcome"] is None
     assert questions[1]["status"] == "needs_data"
+
+
+def test_research_question_audit_adds_data_needed_trace():
+    from black_box_revelations import _audit_research_questions
+
+    questions = [
+        {
+            "id": "rq-1",
+            "question": "Можно ли оценить эффект релиза?",
+            "method": "Difference in Differences",
+            "outcome": "conversion",
+            "treatment": "feature_flag",
+            "status": "draft",
+            "needed_columns": ["conversion", "feature_flag"],
+            "missing_data_needed": [],
+            "llm_trace": {
+                "what_llm_saw": "Есть метрика conversion и флаг feature_flag.",
+                "privacy_boundary": "Сырые строки не использовались.",
+            },
+        }
+    ]
+    matrix = [
+        {
+            "method": "Difference in Differences",
+            "decision": "blocked",
+            "why": "Нужна панель, группа сравнения и момент воздействия.",
+            "data_needed": {
+                "minimum_structure": ["строка = entity x time", "есть pre-period и post-period"],
+                "example_columns": ["entity_id", "period", "treated", "post", "conversion"],
+                "current_columns_found": ["conversion", "feature_flag"],
+                "next_dataframe_steps": ["добавить entity", "добавить дату события"],
+            },
+        }
+    ]
+
+    audited = _audit_research_questions(questions, matrix)
+    trace = audited[0]["question_trace"]
+
+    assert audited[0]["status"] == "blocked"
+    assert trace["safety_decision"]["decision"] == "blocked"
+    assert trace["what_can_be_checked_now"].startswith("Difference in Differences пока не запускать")
+    assert trace["what_data_is_needed_next"] == ["добавить entity", "добавить дату события"]
+    assert trace["data_shape_hint"]["example_columns"] == ["entity_id", "period", "treated", "post", "conversion"]
 
 
 def test_llm_research_question_trace_redacts_sensitive_text():

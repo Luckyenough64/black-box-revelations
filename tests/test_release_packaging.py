@@ -59,6 +59,9 @@ def test_manifest_excludes_local_lab_artifacts() -> None:
     assert "GITHUB_PUBLICATION_NOTE_RU.md" not in manifest
     assert "include CHANGELOG.md" in manifest
     assert "include CONTRIBUTING.md" in manifest
+    assert "include QUICKSTART.md" in manifest
+    assert "include ROADMAP.md" in manifest
+    assert "recursive-include docs/releases *.md" in manifest
     assert "recursive-include docs/assets *.svg" in manifest
     assert "prune outputs" in manifest
     assert "prune work" in manifest
@@ -131,13 +134,46 @@ def test_examples_doc_exists_for_new_users() -> None:
         assert marker in text
 
 
+def test_quickstart_doc_exists_for_new_users() -> None:
+    text = (ROOT / "QUICKSTART.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "Самый короткий запуск без LLM",
+        "Запуск с LLM",
+        "локальный Web UI",
+        "column_descriptions",
+        "research_context",
+        "Что делать, если метод заблокирован",
+        "blocked",
+        "DATA_SHAPE_EXAMPLES.md",
+    ):
+        assert marker in text
+
+
+def test_roadmap_doc_exists_for_next_iterations() -> None:
+    text = (ROOT / "ROADMAP.md").read_text(encoding="utf-8")
+
+    for marker in (
+        "experimental pre-release",
+        "Reliability-first",
+        "Reporting",
+        "Validation Harness 2.0",
+        "Архитектурный распил",
+        "Новые методы",
+        "Wiki",
+    ):
+        assert marker in text
+
+
 def test_local_web_ui_doc_exists_for_new_users() -> None:
     text = (ROOT / "LOCAL_WEB_UI.md").read_text(encoding="utf-8")
 
     for marker in (
         "black-box-revelations-web",
         "python -m black_box_revelations_web",
-        "загрузка CSV-файла",
+        "загрузка CSV, XLSX/XLS или Parquet-файла",
+        "openpyxl",
+        "pyarrow",
         "не поддерживается пока",
         "ввод API-токенов",
         "Сырые строки",
@@ -177,6 +213,7 @@ def test_github_actions_ci_workflow_exists() -> None:
 def test_release_docs_include_changelog_and_contributing() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    release_note = (ROOT / "docs" / "releases" / "v0.2.0.md").read_text(encoding="utf-8")
 
     assert "Unreleased" in changelog
     assert "0.2.0" in changelog
@@ -187,6 +224,10 @@ def test_release_docs_include_changelog_and_contributing() -> None:
     assert "LOCAL_WEB_UI.md" in changelog
     assert "feasibility checks" in contributing
     assert "publication contract" in contributing
+    assert "0.2.0" in release_note
+    assert "pre-release" in release_note
+    assert "publication contract" in release_note
+    assert "release_harness.py" in release_note
 
 
 def test_release_checklist_tracks_public_onboarding_docs() -> None:
@@ -196,11 +237,30 @@ def test_release_checklist_tracks_public_onboarding_docs() -> None:
         "RESEARCH_CONTEXT.md",
         "NO_LLM_MODE.md",
         "EXAMPLES.md",
+        "QUICKSTART.md",
+        "ROADMAP.md",
         "LOCAL_WEB_UI.md",
         "DATA_SHAPE_EXAMPLES.md",
         "INDEPENDENT_REVIEW_PASS.md",
+        "docs/releases/v0.2.0.md",
+        "GitHub issue and PR templates",
     ):
         assert marker in checklist
+
+
+def test_github_issue_and_pr_templates_exist_for_public_feedback() -> None:
+    templates = {
+        ".github/PULL_REQUEST_TEMPLATE.md": ("publication contract", "Приватность", "токен"),
+        ".github/ISSUE_TEMPLATE/bug_report.md": ("Минимальный пример", "Приватность", "токен"),
+        ".github/ISSUE_TEMPLATE/method_safety_issue.md": ("publication contract", "синтетические данные", "Приватность"),
+        ".github/ISSUE_TEMPLATE/report_ux_issue.md": ("HTML-отчета", "Приватность", "сырые пользовательские данные"),
+        ".github/ISSUE_TEMPLATE/config.yml": ("Документация", "README", "research_context"),
+    }
+
+    for relative_path, markers in templates.items():
+        text = (ROOT / relative_path).read_text(encoding="utf-8")
+        for marker in markers:
+            assert marker in text
 
 
 def test_python_sources_do_not_have_utf8_bom() -> None:
@@ -269,9 +329,11 @@ def test_readme_has_public_github_entry_points() -> None:
         "## TL;DR",
         "docs/assets/report-preview.svg",
         "EXAMPLES.md",
+        "QUICKSTART.md",
         "LOCAL_WEB_UI.md",
         "RESEARCH_CONTEXT.md",
         "NO_LLM_MODE.md",
+        "ROADMAP.md",
         "Требования к входному датафрейму",
         "CHANGELOG.md",
         "CONTRIBUTING.md",

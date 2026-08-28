@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+import pandas as pd
 
 from black_box_revelations_web import (
     WebUIError,
@@ -12,6 +13,7 @@ from black_box_revelations_web import (
     parse_column_descriptions,
     parse_json_object,
     read_csv_upload,
+    read_table_upload,
     render_markdown_body,
     resolve_csv_delimiter,
 )
@@ -21,9 +23,12 @@ def test_web_index_explains_local_no_llm_mode() -> None:
     html = build_index_html()
 
     assert "Black Box Revelations" in html
-    assert "CSV-файл" in html
+    assert "Табличный файл" in html
+    assert "CSV, XLSX/XLS и Parquet" in html
     assert "GitHub" in html
     assert "README" in html
+    assert "Quickstart" in html
+    assert "/docs/quickstart" in html
     assert "research_context" in html
     assert "/docs/research-context" in html
     assert "github.com/Luckyenough64/black-box-revelations/blob/main/RESEARCH_CONTEXT.md" not in html
@@ -71,6 +76,51 @@ def test_read_csv_upload_accepts_csv_bytes() -> None:
     assert len(df) == 2
 
 
+def test_read_table_upload_accepts_excel_when_backend_is_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_read_excel(buffer: object, sheet_name: int = 0) -> pd.DataFrame:
+        assert sheet_name == 0
+        return pd.DataFrame({"user_id": ["u1"], "conversion": [1]})
+
+    monkeypatch.setattr("black_box_revelations_web.pd.read_excel", fake_read_excel)
+
+    df = read_table_upload(b"fake-xlsx", "demo.xlsx", 1024)
+
+    assert list(df.columns) == ["user_id", "conversion"]
+    assert len(df) == 1
+
+
+def test_read_table_upload_accepts_parquet_when_backend_is_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_read_parquet(buffer: object) -> pd.DataFrame:
+        return pd.DataFrame({"sku": [101], "availability": [1]})
+
+    monkeypatch.setattr("black_box_revelations_web.pd.read_parquet", fake_read_parquet)
+
+    df = read_table_upload(b"fake-parquet", "demo.parquet", 1024)
+
+    assert list(df.columns) == ["sku", "availability"]
+    assert len(df) == 1
+
+
+def test_read_table_upload_explains_missing_excel_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_read_excel(buffer: object, sheet_name: int = 0) -> pd.DataFrame:
+        raise ImportError("Missing optional dependency 'openpyxl'")
+
+    monkeypatch.setattr("black_box_revelations_web.pd.read_excel", fake_read_excel)
+
+    with pytest.raises(WebUIError, match="openpyxl"):
+        read_table_upload(b"fake-xlsx", "demo.xlsx", 1024)
+
+
+def test_read_table_upload_explains_missing_parquet_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_read_parquet(buffer: object) -> pd.DataFrame:
+        raise ImportError("Unable to find a usable engine")
+
+    monkeypatch.setattr("black_box_revelations_web.pd.read_parquet", fake_read_parquet)
+
+    with pytest.raises(WebUIError, match="pyarrow/fastparquet"):
+        read_table_upload(b"fake-parquet", "demo.parquet", 1024)
+
+
 def test_read_csv_upload_accepts_semicolon_delimiter() -> None:
     df = read_csv_upload(
         "user_id;conversion\nu1;1\nu2;0\n".encode("utf-8"),
@@ -89,8 +139,8 @@ def test_resolve_csv_delimiter_rejects_unknown_name() -> None:
 
 
 def test_read_csv_upload_rejects_unsupported_extension() -> None:
-    with pytest.raises(WebUIError, match="только CSV"):
-        read_csv_upload(b"abc", "demo.parquet", 1024)
+    with pytest.raises(WebUIError, match="Формат файла не поддерживается"):
+        read_csv_upload(b"abc", "demo.json", 1024)
 
 
 def test_read_csv_upload_rejects_large_file() -> None:
@@ -124,6 +174,14 @@ def test_local_research_context_doc_route_is_available_without_github_push() -> 
 
     assert "RESEARCH_CONTEXT.md" in html
     assert "study_brief" in html
+    assert "<script>" not in html
+
+
+def test_local_quickstart_doc_route_is_available_without_github_push() -> None:
+    html = build_local_doc_html("/docs/quickstart")
+
+    assert "QUICKSTART.md" in html
+    assert "Самый короткий запуск без LLM" in html
     assert "<script>" not in html
 
 

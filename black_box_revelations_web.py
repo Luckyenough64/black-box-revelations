@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_MAX_UPLOAD_MB = 25
-SUPPORTED_UPLOAD_EXTENSIONS = {".csv"}
+SUPPORTED_UPLOAD_EXTENSIONS = {".csv", ".xlsx", ".xls", ".parquet"}
 CSV_DELIMITERS = {
     "comma": ",",
     "semicolon": ";",
@@ -33,6 +33,7 @@ CSV_DELIMITERS = {
 }
 LOCAL_DOC_ROUTES = {
     "/docs/readme": "README.md",
+    "/docs/quickstart": "QUICKSTART.md",
     "/docs/research-context": "RESEARCH_CONTEXT.md",
     "/docs/local-web-ui": "LOCAL_WEB_UI.md",
 }
@@ -147,22 +148,23 @@ def build_index_html() -> str:
 <body>
   <main>
     <h1>Black Box Revelations</h1>
-    <p>Локальный интерфейс для быстрого запуска исследовательского навигатора по CSV-файлу.</p>
+    <p>Локальный интерфейс для быстрого запуска исследовательского навигатора по табличному файлу.</p>
     <div class="links" aria-label="project-links">
       <a href="https://github.com/Luckyenough64/black-box-revelations" rel="noreferrer">GitHub</a>
       <a href="/docs/readme">README</a>
+      <a href="/docs/quickstart">Quickstart</a>
       <a href="/docs/research-context">research_context</a>
       <a href="/docs/local-web-ui">Web UI help</a>
     </div>
     <form method="post" action="/analyze" enctype="multipart/form-data">
       <label>
-        CSV-файл
-        <span>Лучший формат: UTF-8, плоская таблица, уникальные имена колонок, одна строка = одна понятная единица анализа.</span>
-        <input name="dataset" type="file" accept=".csv,text/csv" required>
+        Табличный файл
+        <span>Поддерживаются CSV, XLSX/XLS и Parquet. Лучший формат для первого запуска: UTF-8 CSV с запятой.</span>
+        <input name="dataset" type="file" accept=".csv,.xlsx,.xls,.parquet,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/octet-stream" required>
       </label>
       <label>
         Разделитель CSV
-        <span>По умолчанию ожидается запятая. Для Excel-выгрузок из русской локали часто нужен вариант с точкой с запятой.</span>
+        <span>Применяется только к CSV. По умолчанию ожидается запятая. Для Excel-выгрузок из русской локали часто нужен вариант с точкой с запятой.</span>
         <select name="delimiter">
           <option value="comma" selected>Запятая: ,</option>
           <option value="semicolon">Точка с запятой: ;</option>
@@ -184,7 +186,7 @@ def build_index_html() -> str:
     <section class="note" aria-label="privacy">
       <p><strong>Privacy-first режим:</strong> Web UI запускается локально и по умолчанию не использует LLM.</p>
       <p>Сырые строки не отправляются внешним провайдерам; HTML-отчёт строится в этом процессе Python.</p>
-      <p>Если файл в Parquet/XLSX или занимает сотни мегабайт, лучше запускать Python API и заранее агрегировать данные.</p>
+      <p>Для очень больших файлов лучше запускать Python API: там проще читать Parquet, контролировать sampling и заранее агрегировать данные.</p>
     </section>
   </main>
 </body>
@@ -527,6 +529,44 @@ def resolve_csv_delimiter(delimiter_name: str) -> str:
     return CSV_DELIMITERS[delimiter_name]
 
 
+def read_table_upload(
+    content: bytes,
+    filename: str,
+    max_upload_bytes: int,
+    *,
+    delimiter: str = ",",
+) -> pd.DataFrame:
+    """Читает поддерживаемый табличный файл из upload payload."""
+    if not filename:
+        raise WebUIError("Выберите CSV, XLSX/XLS или Parquet-файл.")
+    extension = _filename_extension(filename)
+    if extension not in SUPPORTED_UPLOAD_EXTENSIONS:
+        allowed = ", ".join(sorted(SUPPORTED_UPLOAD_EXTENSIONS))
+        raise WebUIError(f"Формат файла не поддерживается. Доступно: {allowed}.")
+    if not content:
+        raise WebUIError("Файл пустой.")
+    if len(content) > max_upload_bytes:
+        limit_mb = max_upload_bytes / (1024 * 1024)
+        raise WebUIError(f"Файл слишком большой для локального Web UI: лимит {limit_mb:.0f} MB.")
+    buffer = io.BytesIO(content)
+    try:
+        if extension == ".csv":
+            return pd.read_csv(buffer, sep=delimiter)
+        if extension in {".xlsx", ".xls"}:
+            return pd.read_excel(buffer, sheet_name=0)
+        if extension == ".parquet":
+            return pd.read_parquet(buffer)
+    except ImportError as exc:
+        if extension in {".xlsx", ".xls"}:
+            hint = "Для Excel-файлов установите optional backend, например openpyxl, или сохраните файл как CSV."
+        else:
+            hint = "Для Parquet установите pyarrow/fastparquet или запустите анализ через Python API в окружении с parquet-engine."
+        raise WebUIError(f"Не удалось прочитать {extension}: {hint}") from exc
+    except Exception as exc:  # pragma: no cover - pandas дает разные типы ошибок по версиям.
+        raise WebUIError(f"Не удалось прочитать {extension}: {exc}") from exc
+    raise WebUIError(f"Формат файла не поддерживается: {extension}.")
+
+
 def read_csv_upload(
     content: bytes,
     filename: str,
@@ -534,21 +574,8 @@ def read_csv_upload(
     *,
     delimiter: str = ",",
 ) -> pd.DataFrame:
-    """Читает CSV из upload payload с ограничением размера и формата."""
-    if not filename:
-        raise WebUIError("Выберите CSV-файл.")
-    extension = _filename_extension(filename)
-    if extension not in SUPPORTED_UPLOAD_EXTENSIONS:
-        raise WebUIError("В локальном Web UI сейчас поддерживается только CSV. Parquet/XLSX запустите через Python API.")
-    if not content:
-        raise WebUIError("Файл пустой.")
-    if len(content) > max_upload_bytes:
-        limit_mb = max_upload_bytes / (1024 * 1024)
-        raise WebUIError(f"Файл слишком большой для локального Web UI: лимит {limit_mb:.0f} MB.")
-    try:
-        return pd.read_csv(io.BytesIO(content), sep=delimiter)
-    except Exception as exc:  # pragma: no cover - pandas дает разные типы ошибок по версиям.
-        raise WebUIError(f"Не удалось прочитать CSV: {exc}") from exc
+    """Обратная совместимость для тестов и внешних вызовов CSV-helper."""
+    return read_table_upload(content, filename, max_upload_bytes, delimiter=delimiter)
 
 
 def analyze_upload(
@@ -560,9 +587,9 @@ def analyze_upload(
     delimiter_name: str = "comma",
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024,
 ) -> dict[str, Any]:
-    """Строит report payload по загруженному CSV."""
+    """Строит report payload по загруженному табличному файлу."""
     delimiter = resolve_csv_delimiter(delimiter_name)
-    df = read_csv_upload(content, filename, max_upload_bytes, delimiter=delimiter)
+    df = read_table_upload(content, filename, max_upload_bytes, delimiter=delimiter)
     column_descriptions = parse_column_descriptions(column_descriptions_json)
     research_context = parse_json_object(research_context_json, "research_context")
     return reveal_dataframe(
@@ -648,7 +675,7 @@ class BlackBoxRevelationsRequestHandler(BaseHTTPRequestHandler):
             fields = _parse_multipart_form(self.headers, self.rfile.read(content_length))
             upload = fields.get("dataset")
             if not isinstance(upload, dict):
-                raise WebUIError("CSV-файл не найден в форме.")
+                raise WebUIError("Табличный файл не найден в форме.")
             report = analyze_upload(
                 upload.get("content", b""),
                 str(upload.get("filename", "")),
@@ -692,7 +719,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--max-upload-mb",
         type=int,
         default=DEFAULT_MAX_UPLOAD_MB,
-        help="Максимальный размер CSV-файла в MB. По умолчанию 25.",
+        help="Максимальный размер загружаемого файла в MB. По умолчанию 25.",
     )
     return parser
 

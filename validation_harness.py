@@ -1252,6 +1252,9 @@ def _check_html_ux_contract(report: dict[str, Any]) -> list[dict[str, Any]]:
         "missing_data_shape_hint": "Какой датафрейм нужен",
         "missing_micro_story": "Исследовательская история",
         "missing_next_dataframe": "Следующий датафрейм",
+        "missing_question_story": "Почему появился этот вопрос",
+        "missing_question_current_action": "Что можно проверить сейчас",
+        "missing_question_next_data": "Какой датафрейм нужен дальше",
         "missing_overview_anchor": 'id="overview"',
         "missing_data_anchor": 'id="data"',
         "missing_questions_anchor": 'id="questions"',
@@ -1381,6 +1384,98 @@ def _run_data_quality_report_checks() -> dict[str, Any]:
     }
 
 
+def _build_report_validation_coverage_matrix(
+    scenario_results: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Строит компактную матрицу покрытия Report Validation Harness 2.0."""
+    matrix: dict[str, dict[str, Any]] = {}
+    for result in scenario_results:
+        expectation = result.get("expectation")
+        if not isinstance(expectation, dict):
+            continue
+        method = str(expectation.get("method") or "unknown")
+        source = str(expectation.get("source") or "unknown")
+        row = matrix.setdefault(
+            method,
+            {
+                "ideal": {"total": 0, "passed": 0, "failed": 0},
+                "adversarial": {"total": 0, "passed": 0, "failed": 0},
+                "other": {"total": 0, "passed": 0, "failed": 0},
+                "failed_scenarios": [],
+                "blocking_codes_checked": [],
+                "publication_statuses_seen": [],
+                "pipeline_ids": [],
+            },
+        )
+        bucket_name = source if source in {"ideal", "adversarial"} else "other"
+        bucket = row[bucket_name]
+        bucket["total"] += 1
+        if result.get("passed"):
+            bucket["passed"] += 1
+        else:
+            bucket["failed"] += 1
+            row["failed_scenarios"].append(str(expectation.get("scenario") or "unknown"))
+
+        pipeline = result.get("pipeline") or {}
+        publication_status = pipeline.get("publication_status")
+        if publication_status:
+            row["publication_statuses_seen"].append(str(publication_status))
+        pipeline_id = pipeline.get("id") or expectation.get("pipeline_id")
+        if pipeline_id:
+            row["pipeline_ids"].append(str(pipeline_id))
+        for code in expectation.get("expected_blocking_codes") or []:
+            row["blocking_codes_checked"].append(str(code))
+
+    for row in matrix.values():
+        for key in ("blocking_codes_checked", "publication_statuses_seen", "pipeline_ids", "failed_scenarios"):
+            row[key] = sorted(set(row[key]))
+        row["decision"] = "passed" if not row["failed_scenarios"] else "failed"
+    return dict(sorted(matrix.items()))
+
+
+def _build_report_validation_scope_summary(
+    scenario_results: list[dict[str, Any]],
+    coverage_matrix: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Сводит область покрытия Harness 2.0 в несколько релизных чисел."""
+    expectation_results = [result for result in scenario_results if isinstance(result.get("expectation"), dict)]
+    adversarial = [
+        result
+        for result in expectation_results
+        if result["expectation"].get("source") == "adversarial"
+    ]
+    ideal = [
+        result
+        for result in expectation_results
+        if result["expectation"].get("source") == "ideal"
+    ]
+    checked_blocking_codes = sorted(
+        {
+            str(code)
+            for result in adversarial
+            for code in result["expectation"].get("expected_blocking_codes", [])
+        }
+    )
+    methods_with_ideal = sorted(
+        method
+        for method, row in coverage_matrix.items()
+        if row["ideal"]["total"] > 0
+    )
+    methods_with_adversarial = sorted(
+        method
+        for method, row in coverage_matrix.items()
+        if row["adversarial"]["total"] > 0
+    )
+    return {
+        "ideal_expectations": len(ideal),
+        "adversarial_expectations": len(adversarial),
+        "methods_with_ideal_expectations": methods_with_ideal,
+        "methods_with_adversarial_expectations": methods_with_adversarial,
+        "blocking_codes_checked": checked_blocking_codes,
+        "data_quality_checks": sum(1 for result in scenario_results if result.get("family") == "data_quality"),
+    }
+
+
 def run_report_validation_harness(
     expectations: tuple[ReportPipelineExpectation, ...] | None = None,
 ) -> dict[str, Any]:
@@ -1388,6 +1483,8 @@ def run_report_validation_harness(
     selected = expectations or REPORT_PIPELINE_EXPECTATIONS
     scenario_results = [_evaluate_report_pipeline_expectation(expectation) for expectation in selected]
     scenario_results.append(_run_data_quality_report_checks())
+    coverage_matrix = _build_report_validation_coverage_matrix(scenario_results)
+    scope_summary = _build_report_validation_scope_summary(scenario_results, coverage_matrix)
 
     families: dict[str, dict[str, Any]] = {}
     for result in scenario_results:
@@ -1410,7 +1507,9 @@ def run_report_validation_harness(
             "passed": sum(1 for result in scenario_results if result["passed"]),
             "failed": sum(1 for result in scenario_results if not result["passed"]),
             "families": sorted(families),
+            **scope_summary,
         },
+        "coverage_matrix": coverage_matrix,
         "families": families,
         "expectations": [expectation.to_dict() for expectation in selected],
         "interpretation": (
@@ -1430,6 +1529,92 @@ def write_report_validation_report(
     path.parent.mkdir(parents=True, exist_ok=True)
     report = run_report_validation_harness(expectations=expectations)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _markdown_validation_status(value: bool | None) -> str:
+    if value is True:
+        return "passed"
+    if value is False:
+        return "failed"
+    return "not_applicable"
+
+
+def build_report_validation_markdown(report: dict[str, Any]) -> str:
+    """Строит человекочитаемый Markdown summary для Report Validation Harness 2.0."""
+    summary = report.get("summary", {})
+    lines = [
+        "# Report Validation Harness 2.0",
+        "",
+        f"Decision: `{report.get('decision', 'unknown')}`.",
+        "",
+        "## Scope",
+        "",
+        f"- Total checks: {summary.get('total', 0)}",
+        f"- Passed: {summary.get('passed', 0)}",
+        f"- Failed: {summary.get('failed', 0)}",
+        f"- Ideal expectations: {summary.get('ideal_expectations', 0)}",
+        f"- Adversarial expectations: {summary.get('adversarial_expectations', 0)}",
+        f"- Data-quality checks: {summary.get('data_quality_checks', 0)}",
+        "",
+        "## Method Coverage Matrix",
+        "",
+        "| Method | Ideal | Adversarial | Blocking codes checked | Decision |",
+        "| --- | ---: | ---: | --- | --- |",
+    ]
+    for method, row in (report.get("coverage_matrix") or {}).items():
+        ideal = row.get("ideal", {})
+        adversarial = row.get("adversarial", {})
+        blocking = ", ".join(row.get("blocking_codes_checked") or []) or "-"
+        lines.append(
+            "| {method} | {ideal_passed}/{ideal_total} | {adv_passed}/{adv_total} | {blocking} | `{decision}` |".format(
+                method=method,
+                ideal_passed=ideal.get("passed", 0),
+                ideal_total=ideal.get("total", 0),
+                adv_passed=adversarial.get("passed", 0),
+                adv_total=adversarial.get("total", 0),
+                blocking=blocking,
+                decision=row.get("decision", "unknown"),
+            )
+        )
+    lines.extend(
+        [
+            "",
+            "## Failed Scenarios",
+            "",
+        ]
+    )
+    failed_rows = [
+        (method, scenario)
+        for method, row in (report.get("coverage_matrix") or {}).items()
+        for scenario in row.get("failed_scenarios", [])
+    ]
+    if failed_rows:
+        for method, scenario in failed_rows:
+            lines.append(f"- `{method}`: `{scenario}`")
+    else:
+        lines.append("- No failed scenarios.")
+    lines.extend(
+        [
+            "",
+            "## Interpretation",
+            "",
+            str(report.get("interpretation") or ""),
+        ]
+    )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_report_validation_markdown(
+    output_path: str | Path = "outputs/validation/report_validation_harness.md",
+    *,
+    expectations: tuple[ReportPipelineExpectation, ...] | None = None,
+) -> Path:
+    """Сохраняет человекочитаемый Markdown summary Report Validation Harness 2.0."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    report = run_report_validation_harness(expectations=expectations)
+    path.write_text(build_report_validation_markdown(report), encoding="utf-8")
     return path
 
 
