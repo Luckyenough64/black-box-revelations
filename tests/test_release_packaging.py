@@ -56,7 +56,7 @@ def test_manifest_excludes_local_lab_artifacts() -> None:
     assert "include EXAMPLES.md" in manifest
     assert "include LOCAL_WEB_UI.md" in manifest
     assert "include INDEPENDENT_REVIEW_PASS.md" in manifest
-    assert "include GITHUB_PUBLICATION_NOTE_RU.md" in manifest
+    assert "GITHUB_PUBLICATION_NOTE_RU.md" not in manifest
     assert "include CHANGELOG.md" in manifest
     assert "include CONTRIBUTING.md" in manifest
     assert "recursive-include docs/assets *.svg" in manifest
@@ -256,17 +256,9 @@ def test_independent_review_pass_doc_exists_for_release() -> None:
         assert marker in text
 
 
-def test_github_publication_note_is_russian_pre_release_note() -> None:
-    text = (ROOT / "GITHUB_PUBLICATION_NOTE_RU.md").read_text(encoding="utf-8")
-
-    for marker in (
-        "experimental pre-release",
-        "research prototype",
-        "не заменяет аналитика",
-        "publication contract",
-        "causal-inference",
-    ):
-        assert marker in text
+def test_github_publication_note_is_not_required_for_public_release() -> None:
+    """Локальная публикационная заметка не является частью релизной поверхности."""
+    assert not (ROOT / "GITHUB_PUBLICATION_NOTE_RU.md").exists()
 
 
 def test_readme_has_public_github_entry_points() -> None:

@@ -274,7 +274,6 @@ df_did = make_example_dataframe("difference_in_differences")
 - [SECURITY.md](SECURITY.md) - политика безопасности и приватности.
 - [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) - критерии около-релизного состояния.
 - [INDEPENDENT_REVIEW_PASS.md](INDEPENDENT_REVIEW_PASS.md) - независимый pre-release review-pass.
-- [GITHUB_PUBLICATION_NOTE_RU.md](GITHUB_PUBLICATION_NOTE_RU.md) - русская заметка для публикации на GitHub.
 - [CHANGELOG.md](CHANGELOG.md) - история изменений.
 - [CONTRIBUTING.md](CONTRIBUTING.md) - правила contribution и контракт нового метода.
 
