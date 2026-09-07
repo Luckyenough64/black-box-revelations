@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 import pandas as pd
+import black_box_revelations_web as web
 
 from black_box_revelations_web import (
     WebUIError,
@@ -175,6 +176,20 @@ def test_local_research_context_doc_route_is_available_without_github_push() -> 
     assert "RESEARCH_CONTEXT.md" in html
     assert "study_brief" in html
     assert "<script>" not in html
+
+
+def test_local_docs_fall_back_to_installed_wheel_resources(tmp_path, monkeypatch) -> None:
+    empty_source = tmp_path / "source"
+    installed_docs = tmp_path / "installed-docs"
+    empty_source.mkdir()
+    installed_docs.mkdir()
+    (installed_docs / "README.md").write_text("# Документация из wheel", encoding="utf-8")
+    monkeypatch.setattr(web, "ROOT", empty_source)
+    monkeypatch.setattr(web, "INSTALLED_DOCS_ROOT", installed_docs)
+
+    html = web.build_local_doc_html("/docs/readme")
+
+    assert "Документация из wheel" in html
 
 
 def test_local_quickstart_doc_route_is_available_without_github_push() -> None:

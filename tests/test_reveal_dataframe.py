@@ -175,10 +175,22 @@ def test_reveal_dataframe_rejects_column_names_that_collide_after_string_cast():
     try:
         reveal_dataframe(df)
     except ValueError as error:
-        assert "приведения имён колонок к строкам" in str(error)
+        assert "строковые имена колонок" in str(error)
         assert "1" in str(error)
     else:
-        raise AssertionError("Коллизии имён после str() должны отклоняться")
+        raise AssertionError("Нестрочные имена колонок должны отклоняться до приведения типов")
+
+
+def test_reveal_dataframe_rejects_numeric_column_names_even_without_collision():
+    df = pd.DataFrame([[1, 0], [2, 1]], columns=[0, 1])
+
+    try:
+        reveal_dataframe(df)
+    except ValueError as error:
+        assert "строковые имена колонок" in str(error)
+        assert "0" in str(error)
+    else:
+        raise AssertionError("Нестрочные имена колонок должны отклоняться до эвристик")
 
 
 def test_reveal_dataframe_rejects_multiindex_columns_with_flattening_hint():
@@ -719,6 +731,28 @@ def test_reveal_dataframe_stops_llm_markup_when_preflight_fails():
     assert report["llm_status"]["used_for_markup"] is False
     assert report["llm_markup"]["error"] == "401 unauthorized"
     assert "preflight failed" in report["html"]
+
+
+def test_llm_preflight_returned_message_is_redacted():
+    secret = "sk-" + "sensitive-preflight-token"
+
+    class ProviderWithUnsafePreflightMessage:
+        provider_name = "custom"
+        model = "test-model"
+
+        def preflight(self):
+            return {"ok": False, "status": "error", "message": f"api_key={secret}"}
+
+        def generate_json(self, prompt, *, schema_name):
+            raise AssertionError("Основной вызов не должен выполняться после неуспешного preflight.")
+
+    report = reveal_dataframe(
+        pd.DataFrame({"outcome": [0, 1, 0, 1], "group": [0, 0, 1, 1]}),
+        llm_provider=ProviderWithUnsafePreflightMessage(),
+    )
+
+    assert secret not in str(report["llm_status"])
+    assert "[redacted]" in report["llm_status"]["message"]
 
 
 def test_deterministic_question_trace_distinguishes_available_llm_from_llm_source():
@@ -1409,6 +1443,61 @@ def test_invalid_llm_raw_text_debug_mode_is_explicit_in_research_context():
     assert report["llm_markup"]["diagnostic_raw_text"] == "локальный debug LLM-output"
 
 
+def test_llm_schema_garbage_is_removed_before_report_sections():
+    from black_box_revelations_llm import StaticLLMProvider
+
+    provider = StaticLLMProvider(
+        {
+            "column_markup": [1, {"name": "target_metric", "role": "outcome"}],
+            "research_questions": None,
+            "method_cards": [1],
+            "insights": [
+                {
+                    "title": "LLM claims proof",
+                    "body": "Нашла эффект.",
+                    "evidence_refs": ["pipeline:fake"],
+                    "evidence_status": "linked_to_computed_evidence",
+                }
+            ],
+        }
+    )
+    df = pd.DataFrame({"target_metric": [1, 2, 3, 4], "group_flag": [0, 1, 0, 1]})
+
+    report = reveal_dataframe(df, llm_provider=provider)
+
+    assert report["llm_markup"]["column_markup"] == [{"name": "target_metric", "role": "outcome"}]
+    assert report["llm_markup"]["method_cards"] == []
+    assert report["llm_markup"]["schema_warnings"]
+    assert report["insights"][0]["evidence_refs"] == []
+    assert report["insights"][0]["evidence_status"] == "hypothesis_without_direct_evidence"
+
+
+def test_custom_llm_provider_exception_is_redacted_from_status_and_html():
+    class BrokenProvider:
+        provider_name = "broken"
+
+        def preflight(self):
+            token = "vamcl" + "4jFINe7NXJQ7JUWvAL90KU8eiBNBeM0YUtHbMJZvIQF_t43qnaPaHtVj6nH"
+            gateway = "https://llm-gateway" + "-proton.t.o3.ru/api/"
+            raise RuntimeError(
+                f"bad token {token} "
+                f"at {gateway}"
+            )
+
+        def generate_json(self, prompt, *, schema_name):
+            return {}
+
+    report = reveal_dataframe(
+        pd.DataFrame({"target_metric": [1, 2, 3], "group_flag": [0, 1, 0]}),
+        llm_provider=BrokenProvider(),
+    )
+
+    assert "vamcl" not in report["llm_status"]["message"]
+    assert ("llm-gateway" + "-proton") not in report["llm_status"]["message"]
+    assert "vamcl" not in report["html"]
+    assert ("llm-gateway" + "-proton") not in report["html"]
+
+
 def test_short_conventional_outcome_name_is_recognized_as_hypothesis():
     df = pd.DataFrame(
         {
@@ -1608,6 +1697,18 @@ def test_did_pipeline_reports_numeric_pretrend_diagnostic():
     assert "treated_slope" in pipeline["metrics"]["pretrend"]
     assert "control_slope" in pipeline["metrics"]["pretrend"]
     assert pipeline["metrics"]["pretrend"]["decision"] in {"ok", "warning", "insufficient"}
+
+
+def test_did_pipeline_published_estimate_matches_cluster_uncertainty_estimand():
+    report = reveal_dataframe(SCENARIOS["ideal_did"]())
+    pipeline = next(item for item in report["research_pipelines"] if item["id"] == "did")
+
+    uncertainty = pipeline["metrics"]["cluster_uncertainty"]
+    if uncertainty["calculated"]:
+        assert pipeline["metrics"]["published_estimand"] == "unit_level_change_difference"
+        assert pipeline["metrics"]["did_estimate"] == uncertainty["estimate"]
+        unit_row = next(row for row in pipeline["result_table"] if row["period"] == "unit_level_estimate")
+        assert unit_row["mean"] == uncertainty["estimate"]
 
 
 def test_propensity_pipeline_is_explicitly_a_preflight_not_an_effect_estimate():
@@ -1954,7 +2055,8 @@ def test_confirmatory_primary_method_is_separated_from_exploratory_secondary_res
 
     assert audit["analysis_mode"] == "confirmatory"
     assert audit["primary_method"] == "A/B Test"
-    assert audit["confirmatory_tests_count"] >= 1
+    assert audit["confirmatory_tests_count"] == 1
+    assert audit["primary_tests_count"] == 1
     assert audit["confirmatory_correction_method"] == "Holm"
     assert audit["diagnostic_tests_count"] >= 1
     assert audit["exploratory_tests_count"] >= 0
@@ -1963,6 +2065,22 @@ def test_confirmatory_primary_method_is_separated_from_exploratory_secondary_res
     )
     assert ab_pipeline["metrics"]["p_value_adjusted_holm"] >= ab_pipeline["metrics"]["p_value"]
     assert "p_value_adjusted_holm" not in ab_pipeline["metrics"]["srm"]
+    assert ab_pipeline["metrics"]["cuped"]["multiple_testing_family"] == "exploratory_search"
+
+
+def test_research_questions_follow_final_method_safety_decision():
+    report = reveal_dataframe(SCENARIOS["ideal_ab"]())
+    safety = {
+        item["method"]: item["decision"]
+        for item in report["method_safety_matrix"]
+    }
+
+    for question in report["research_questions"]:
+        method = question.get("method")
+        if method in safety:
+            assert question["method_decision"] == safety[method]
+            if safety[method] == "blocked":
+                assert question["status"] in {"blocked", "needs_data"}
 
 
 def test_confirmatory_context_rejects_unknown_primary_method():
@@ -2765,6 +2883,13 @@ def test_psm_and_iptw_publish_uncertainty_and_post_adjustment_balance():
         assert pipeline["metrics"]["balance_after"]["max_abs_smd"] <= pipeline["metrics"]["balance_before"]["max_abs_smd"] + 1e-9
 
 
+def test_psm_balance_gate_keeps_valid_zero_smd():
+    from black_box_revelations_propensity import _safe_propensity_balance_smd
+
+    assert _safe_propensity_balance_smd({"max_abs_smd": 0.0}) == 0.0
+    assert _safe_propensity_balance_smd({"max_abs_smd": None}) == 999.0
+
+
 def test_observational_causal_estimate_is_featured_before_generic_regression():
     report = reveal_dataframe(SCENARIOS["ideal_propensity"]())
     featured = sorted(
@@ -3148,7 +3273,10 @@ def test_iv_pipeline_estimates_2sls_and_reports_first_stage_strength():
 
     assert pipeline["calculation_status"] == "ready"
     assert pipeline["metrics"]["first_stage"]["f_statistic"] >= 10
-    assert pipeline["result_table"][0]["ci_low"] < pipeline["result_table"][0]["ci_high"]
+    assert pipeline["result_table"][0]["coef"] is not None
+    assert pipeline["result_table"][0]["ci_low"] is None
+    assert pipeline["result_table"][0]["p_value"] is None
+    assert pipeline["uncertainty"]["available"] is False
 
 
 def test_iv_pipeline_stops_and_hides_effect_for_weak_instrument():

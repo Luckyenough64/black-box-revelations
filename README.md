@@ -295,6 +295,7 @@ df_did = make_example_dataframe("difference_in_differences")
 - [CHANGELOG.md](CHANGELOG.md) - история изменений.
 - [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md) - релизная заметка для версии `0.2.0`.
 - [docs/releases/v0.2.1.md](docs/releases/v0.2.1.md) - быстрый reliability/UX fix с progress-логом и LLM preflight.
+- [docs/releases/v0.2.2.md](docs/releases/v0.2.2.md) - hardening после строгого ревью: LLM-boundary, IV/DiD публикация результатов и release gates.
 - [CONTRIBUTING.md](CONTRIBUTING.md) - правила contribution и контракт нового метода.
 
 ## Тесты

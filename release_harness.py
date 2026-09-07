@@ -43,6 +43,7 @@ REQUIRED_DOCS = (
     "ROADMAP.md",
     "docs/releases/v0.2.0.md",
     "docs/releases/v0.2.1.md",
+    "docs/releases/v0.2.2.md",
 )
 REQUIRED_GITHUB_TEMPLATES = (
     ".github/PULL_REQUEST_TEMPLATE.md",
@@ -385,6 +386,12 @@ def write_release_report(
     return path
 
 
+def release_report_exit_code(path: str | Path) -> int:
+    """Возвращает shell exit code по сохранённому release-harness JSON."""
+    report = json.loads(Path(path).read_text(encoding="utf-8"))
+    return 0 if report.get("decision") == "passed" else 1
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run Black Box Revelations release checks.")
     parser.add_argument("--tests", action="store_true", help="Run pytest.")
@@ -404,14 +411,14 @@ def _parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     args = _parse_args()
-    print(
-        write_release_report(
-            args.output,
-            run_tests=args.tests,
-            run_method_validation=args.method_validation,
-            run_report_validation=args.report_validation,
-            run_agent_validation=args.agent_validation,
-            replications=args.replications,
-            seed=args.seed,
-        )
+    output_path = write_release_report(
+        args.output,
+        run_tests=args.tests,
+        run_method_validation=args.method_validation,
+        run_report_validation=args.report_validation,
+        run_agent_validation=args.agent_validation,
+        replications=args.replications,
+        seed=args.seed,
     )
+    print(output_path)
+    raise SystemExit(release_report_exit_code(output_path))

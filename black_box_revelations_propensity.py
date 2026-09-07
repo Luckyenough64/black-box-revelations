@@ -527,7 +527,13 @@ def _build_psm_pipeline(
     matched_share = len(pairs) / max(len(treated), 1)
     balance_after = _propensity_balance(matched, controls) if pairs else {"calculated": False, "max_abs_smd": None, "decision": "failed", "rows": []}
     overlap_failed = prepared["overlap"]["decision"] == "failed"
-    stopped = not prepared["converged"] or len(pairs) < 10 or matched_share < 0.5 or overlap_failed or float(balance_after.get("max_abs_smd") or 999) > 0.25
+    stopped = (
+        not prepared["converged"]
+        or len(pairs) < 10
+        or matched_share < 0.5
+        or overlap_failed
+        or _safe_propensity_balance_smd(balance_after) > 0.25
+    )
     differences = np.array(
         [float(work.loc[t_idx, outcome]) - float(work.loc[c_idx, outcome]) for t_idx, c_idx, _ in pairs],
         dtype=float,
@@ -582,6 +588,16 @@ def _build_psm_pipeline(
         "how_to_read": ["ATT относится к подобранным treated-объектам, а не автоматически ко всей популяции.", "Баланс после подбора важнее качества propensity-модели как классификатора."],
         "cautions": ["PSM не устраняет ненаблюдаемое смешение.", "Потерянные treated-объекты меняют целевую популяцию оценки."],
     }
+
+
+def _safe_propensity_balance_smd(balance: dict[str, Any]) -> float:
+    """Возвращает SMD для safety-gate, не превращая честный 0.0 в ошибку."""
+    value = balance.get("max_abs_smd")
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return 999.0
+    return result if np.isfinite(result) else 999.0
 
 
 def _build_iptw_pipeline(

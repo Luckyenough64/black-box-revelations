@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import black_box_revelations as bbr
@@ -19,6 +20,25 @@ def test_public_version_matches_pyproject() -> None:
     assert bbr.__version__ == pyproject["project"]["version"]
 
 
+def test_main_module_has_no_function_definitions_shadowed_by_late_aliases() -> None:
+    tree = ast.parse((ROOT / "black_box_revelations.py").read_text(encoding="utf-8"))
+    function_names = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    shadowed = {
+        node.targets[0].id
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id in function_names
+    }
+
+    assert shadowed == set()
+
+
 def test_pyproject_packages_runtime_modules() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     packaged_modules = set(pyproject["tool"]["setuptools"]["py-modules"])
@@ -34,6 +54,13 @@ def test_pyproject_packages_runtime_modules() -> None:
     assert "openai" not in pyproject["project"]["dependencies"]
     assert "openai>=1.0" in pyproject["project"]["optional-dependencies"]["llm"]
     assert pyproject["project"]["scripts"]["black-box-revelations-web"] == "black_box_revelations_web:main"
+    packaged_docs = set(pyproject["tool"]["setuptools"]["data-files"]["black_box_revelations_docs"])
+    assert packaged_docs == {
+        "README.md",
+        "QUICKSTART.md",
+        "RESEARCH_CONTEXT.md",
+        "LOCAL_WEB_UI.md",
+    }
     assert pyproject["project"]["license"] == "MIT"
     assert pyproject["project"]["license-files"] == ["LICENSE"]
 
@@ -215,8 +242,10 @@ def test_release_docs_include_changelog_and_contributing() -> None:
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     release_note = (ROOT / "docs" / "releases" / "v0.2.0.md").read_text(encoding="utf-8")
     patch_release_note = (ROOT / "docs" / "releases" / "v0.2.1.md").read_text(encoding="utf-8")
+    hardening_release_note = (ROOT / "docs" / "releases" / "v0.2.2.md").read_text(encoding="utf-8")
 
     assert "Unreleased" in changelog
+    assert "0.2.2" in changelog
     assert "0.2.1" in changelog
     assert "0.2.0" in changelog
     assert "0.1.0" in changelog
@@ -233,6 +262,9 @@ def test_release_docs_include_changelog_and_contributing() -> None:
     assert "0.2.1" in patch_release_note
     assert "progress=True" in patch_release_note
     assert "LLM preflight" in patch_release_note
+    assert "0.2.2" in hardening_release_note
+    assert "LLM-boundary" in hardening_release_note
+    assert "IV" in hardening_release_note
 
 
 def test_release_checklist_tracks_public_onboarding_docs() -> None:
@@ -249,6 +281,7 @@ def test_release_checklist_tracks_public_onboarding_docs() -> None:
         "INDEPENDENT_REVIEW_PASS.md",
         "docs/releases/v0.2.0.md",
         "docs/releases/v0.2.1.md",
+        "docs/releases/v0.2.2.md",
         "GitHub issue and PR templates",
     ):
         assert marker in checklist
@@ -314,7 +347,6 @@ def test_independent_review_pass_doc_exists_for_release() -> None:
     for marker in (
         "Evidence mode: `doc-and-repo`",
         "Вердикт",
-        "Критических блокеров не найдено",
         "Что проверялось",
         "Остаточные риски",
         "Следующие шаги",
@@ -343,6 +375,7 @@ def test_readme_has_public_github_entry_points() -> None:
         "Требования к входному датафрейму",
         "CHANGELOG.md",
         "docs/releases/v0.2.1.md",
+        "docs/releases/v0.2.2.md",
         "CONTRIBUTING.md",
     ):
         assert marker in readme

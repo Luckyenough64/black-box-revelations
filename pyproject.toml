@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "black-box-revelations"
-version = "0.2.1"
+version = "0.2.2"
 description = "Python-first dataframe research navigator with strict statistical and causal feasibility checks."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -66,6 +66,14 @@ py-modules = [
 
 [project.scripts]
 black-box-revelations-web = "black_box_revelations_web:main"
+
+[tool.setuptools.data-files]
+black_box_revelations_docs = [
+    "README.md",
+    "QUICKSTART.md",
+    "RESEARCH_CONTEXT.md",
+    "LOCAL_WEB_UI.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

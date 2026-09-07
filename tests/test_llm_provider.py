@@ -5,6 +5,7 @@ from black_box_revelations_llm import (
     build_dataframe_markup_prompt,
     extract_json,
     parse_llm_json_response,
+    redact_public_text,
 )
 
 
@@ -31,6 +32,48 @@ def test_prompt_uses_aggregated_profile_without_raw_rows():
     assert "фактор сравнения" in prompt
     assert "не переводи это как медицинское лечение" in prompt
     assert "raw_rows" not in prompt
+
+
+def test_prompt_redacts_top_values_before_llm_boundary():
+    profile = {
+        "rows": 10,
+        "columns": 2,
+        "warnings": [],
+        "column_cards": [
+            {
+                "name": "client_text",
+                "kind": "categorical",
+                "top_values": [
+                    {"value": "мой одноразовый пароль 123456", "count": 4},
+                    {"value": "внутренний клиентский текст", "count": 2},
+                ],
+            },
+            {"name": "conversion", "kind": "binary"},
+        ],
+    }
+    prompt = build_dataframe_markup_prompt(
+        profile=profile,
+        roles={"outcome_candidates": ["conversion"], "treatment_candidates": []},
+        associations=[],
+    )
+
+    assert "top_values_redacted" in prompt
+    assert "count" in prompt
+    assert "одноразовый пароль" not in prompt
+    assert "внутренний клиентский текст" not in prompt
+
+
+def test_public_llm_text_redacts_tokens_and_internal_gateways():
+    token = "vamcl" + "4jFINe7NXJQ7JUWvAL90KU8eiBNBeM0YUtHbMJZvIQF_t43qnaPaHtVj6nH"
+    gateway = "https://llm-gateway" + "-proton.t.o3.ru/api/"
+    text = redact_public_text(
+        f"token={token} "
+        f"base_url={gateway}"
+    )
+
+    assert "vamcl" not in text
+    assert ("llm-gateway" + "-proton") not in text
+    assert "[redacted]" in text
 
 
 def test_static_provider_preflight_is_available_without_network_call():
@@ -101,3 +144,11 @@ def test_parse_llm_json_response_keeps_invalid_response_as_diagnostic():
 
     assert parsed["insights"][0]["title"] == "Модель вернула не-JSON ответ"
     assert parsed["raw_text"] == "не json"
+
+
+def test_parse_llm_json_response_rejects_non_object_json_root():
+    parsed = parse_llm_json_response('[{"title": "не объект верхнего уровня"}]')
+
+    assert parsed["error"] == "Корневой ответ LLM должен быть JSON-объектом."
+    assert parsed["insights"] == []
+    assert "raw_text" in parsed

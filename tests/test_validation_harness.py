@@ -7,6 +7,7 @@ import pytest
 from validation_harness import (
     REPORT_PIPELINE_EXPECTATIONS,
     SUPPORTED_VALIDATION_METHODS,
+    _attach_benchmark_layers,
     _build_report_validation_coverage_matrix,
     _method_decision,
     _scenario_summary,
@@ -33,7 +34,7 @@ def test_validation_harness_has_common_machine_readable_contract():
     )
 
     assert report["decision"] == "passed"
-    assert report["contract_version"] == "1.0"
+    assert report["contract_version"] == "1.1"
     assert set(report["methods"]) == {"A/B Test", "OLS"}
     for result in report["methods"].values():
         assert result["decision"] == "passed"
@@ -42,6 +43,10 @@ def test_validation_harness_has_common_machine_readable_contract():
         assert result["blocking_checks"]
         assert result["reference_checks"]
         assert result["assumption_stress_tests"]
+        assert result["smoke_decision"] == "passed"
+        assert result["reference_decision"] == "passed"
+        assert result["calibration_decision"] == "mvp_regression_gate_passed"
+        assert result["statistically_certified"] is False
         assert result["certification_level"] in {
             "validated_on_synthetic",
             "internal_reference_checked",
@@ -87,6 +92,29 @@ def test_method_decision_fails_when_any_scenario_or_blocking_check_fails():
     assert _method_decision({"effect": good_scenario}, {"gate": {"passed": True}}) == "passed"
     assert _method_decision({"effect": failed_scenario}, {"gate": {"passed": True}}) == "failed"
     assert _method_decision({"effect": good_scenario}, {"gate": {"passed": False}}) == "failed"
+
+
+def test_benchmark_layer_failure_propagates_to_method_decision(monkeypatch):
+    import validation_harness as harness
+
+    monkeypatch.setattr(
+        harness,
+        "_reference_checks_for",
+        lambda method, result: {
+            "reference": {
+                "passed": False,
+                "status": "failed",
+                "reference_type": "internal_reference",
+            }
+        },
+    )
+    monkeypatch.setattr(harness, "_assumption_stress_tests_for", lambda method: {})
+
+    result = _attach_benchmark_layers("OLS", {"decision": "passed"})
+
+    assert result["decision"] == "failed"
+    assert result["benchmark_decision"] == "failed"
+    assert result["certification_level"] == "failed_benchmark_gate"
 
 
 def test_report_coverage_matrix_counts_ideal_adversarial_and_blocking_codes():

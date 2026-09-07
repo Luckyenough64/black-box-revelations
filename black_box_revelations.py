@@ -84,7 +84,7 @@ from black_box_revelations_stats import (
 )
 from black_box_revelations_llm import LLMProvider, OpenAICompatibleProvider
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -153,19 +153,19 @@ def _run_llm_preflight(llm_provider: LLMProvider) -> dict[str, Any]:
                 schema_name="llm_preflight",
             )
         except Exception as exc:
-            preflight = {"ok": False, "status": "error", "message": str(exc)}
+            preflight = {"ok": False, "status": "error", "message": _llm_module.redact_public_text(exc)}
     except Exception as exc:
-        preflight = {"ok": False, "status": "error", "message": str(exc)}
+        preflight = {"ok": False, "status": "error", "message": _llm_module.redact_public_text(exc)}
 
     return {
         "enabled": True,
-        "provider": str(preflight.get("provider") or provider_name),
-        "model": preflight.get("model") or model_name,
+        "provider": _llm_module.redact_public_text(preflight.get("provider") or provider_name),
+        "model": _llm_module.redact_public_text(preflight.get("model") or model_name),
         "preflight_ok": bool(preflight.get("ok")),
         "preflight_status": str(preflight.get("status") or ("ok" if preflight.get("ok") else "failed")),
         "markup_status": "not_requested",
         "used_for_markup": False,
-        "message": str(preflight.get("message") or ""),
+        "message": _llm_module.redact_public_text(preflight.get("message") or ""),
     }
 
 
@@ -366,6 +366,7 @@ def reveal_dataframe(
     research_pipelines = _validate_research_pipeline_contracts(research_pipelines)
     method_contracts = _synchronize_method_contracts_with_pipelines(method_contracts, research_pipelines)
     method_safety_matrix = _attach_method_contracts_to_safety_matrix(method_safety_matrix, method_contracts)
+    research_questions = _audit_research_questions(research_questions, method_safety_matrix)
     reliability_summary = _build_reliability_summary(research_pipelines)
     methods = _methods_from_safety_matrix(method_safety_matrix)
     deterministic_method_cards = _build_method_cards(profile, roles, associations, methods)
@@ -506,6 +507,13 @@ def _validate_input_dataframe_shape(df: pd.DataFrame) -> None:
         raise ValueError(
             "reveal_dataframe получил датафрейм без строк. "
             "Передайте непустую таблицу или сначала проверьте фильтры загрузки данных."
+        )
+    non_string_columns = [repr(column) for column in df.columns if not isinstance(column, str)]
+    if non_string_columns:
+        raise ValueError(
+            "reveal_dataframe ожидает строковые имена колонок. "
+            f"Нестрочные имена: {non_string_columns[:8]}. "
+            "Переименуйте колонки явно, например df = df.rename(columns={0: 'metric_0'})."
         )
     raw_duplicates = pd.Index(df.columns).duplicated(keep=False)
     if bool(raw_duplicates.any()):
@@ -844,215 +852,6 @@ def _build_grain_hypothesis(
     }
 
 
-def _build_research_specifications(
-    profile: dict[str, Any],
-    roles: dict[str, list[str]],
-) -> list[dict[str, Any]]:
-    """Ранжирует несколько постановок и выбирает диверсифицированный набор для расчёта."""
-    outcomes = roles["outcome_candidates"][:4]
-    treatments = roles["treatment_candidates"][:3] or [None]
-    specifications: list[dict[str, Any]] = []
-    for outcome_rank, outcome in enumerate(outcomes):
-        for treatment_rank, treatment in enumerate(treatments):
-            if treatment and outcome == treatment:
-                continue
-            score, reasons, cautions = _score_research_specification(
-                profile,
-                roles,
-                outcome,
-                treatment,
-                outcome_rank,
-                treatment_rank,
-            )
-            specifications.append(
-                {
-                    "outcome": outcome,
-                    "treatment": treatment,
-                    "time": _first(roles["time_candidates"]),
-                    "entity": _first(roles["panel_entity_candidates"]) or _first(roles["entity_candidates"]),
-                    "outcome_family": _build_outcome_model(
-                        profile,
-                        _roles_for_specification(roles, {"outcome": outcome, "treatment": treatment}),
-                    )["family"],
-                    "score": score,
-                    "score_reasons": reasons,
-                    "cautions": cautions,
-                }
-            )
-    return _finalize_research_specifications(specifications)
-
-
-def _finalize_research_specifications(specifications: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ранжирует постановки и выбирает ограниченный набор для расчётов."""
-    specifications.sort(
-        key=lambda item: (
-            -float(item["score"]),
-            str(item["outcome"]),
-            str(item.get("treatment")),
-        )
-    )
-    selected_indexes = _select_specification_indexes(specifications, limit=3)
-    for index, specification in enumerate(specifications[:8], start=1):
-        selected = index - 1 in selected_indexes
-        specification["specification_id"] = f"spec-{index}"
-        specification["rank"] = index
-        specification["selected_for_calculation"] = selected
-        specification["status"] = (
-            "primary_for_automatic_calculations"
-            if index == 1
-            else "selected_alternative"
-            if selected
-            else "alternative_hypothesis"
-        )
-        specification["caution"] = (
-            "Постановка выбрана для отдельного автоматического расчёта."
-            if selected
-            else "Постановка сохранена как гипотеза, но не выбрана в текущий лимит расчётов."
-        )
-    return specifications[:8]
-
-
-def _merge_llm_research_specifications(
-    specifications: list[dict[str, Any]],
-    research_questions: list[dict[str, Any]],
-    profile: dict[str, Any],
-    roles: dict[str, list[str]],
-) -> list[dict[str, Any]]:
-    """Добавляет LLM-предложенные постановки, но не обходит обычное ранжирование."""
-    existing = {
-        (str(item.get("outcome")), str(item.get("treatment") or ""))
-        for item in specifications
-    }
-    for question in research_questions:
-        outcome = question.get("outcome")
-        if not outcome:
-            continue
-        treatment = question.get("treatment")
-        key = (str(outcome), str(treatment or ""))
-        if key in existing:
-            for item in specifications:
-                if (str(item.get("outcome")), str(item.get("treatment") or "")) == key:
-                    item.setdefault("llm_questions", []).append(question["question"])
-                    item["source"] = "heuristic_and_llm_research_question"
-                    item["score"] = min(100.0, float(item.get("score", 0)) + 4.0)
-                    item.setdefault("score_reasons", []).append(
-                        "LLM предложила близкий исследовательский вопрос; постановка остаётся под обычными safety-проверками."
-                    )
-            continue
-        score, reasons, cautions = _score_research_specification(
-            profile,
-            roles,
-            str(outcome),
-            str(treatment) if treatment else None,
-            0,
-            0,
-        )
-        reasons.append("Постановка добавлена из LLM-сгенерированного исследовательского вопроса.")
-        cautions.append("LLM предлагает только вопрос; допустимость выводов решают детерминированные проверки.")
-        specifications.append(
-            {
-                "outcome": str(outcome),
-                "treatment": str(treatment) if treatment else None,
-                "time": question.get("time") or _first(roles["time_candidates"]),
-                "entity": question.get("entity") or _first(roles["panel_entity_candidates"]) or _first(roles["entity_candidates"]),
-                "outcome_family": _build_outcome_model(
-                    profile,
-                    _roles_for_specification(roles, {"outcome": outcome, "treatment": treatment}),
-                )["family"],
-                "score": min(100.0, score + 6.0),
-                "score_reasons": reasons,
-                "cautions": cautions,
-                "source": "llm_research_question",
-                "llm_questions": [question["question"]],
-                "requested_method": question.get("method"),
-            }
-        )
-        existing.add(key)
-    return _finalize_research_specifications(specifications)
-
-
-def _score_research_specification(
-    profile: dict[str, Any],
-    roles: dict[str, list[str]],
-    outcome: str,
-    treatment: str | None,
-    outcome_rank: int,
-    treatment_rank: int,
-) -> tuple[float, list[str], list[str]]:
-    cards = {str(card["name"]): card for card in profile["column_cards"]}
-    outcome_card = cards[outcome]
-    score = 70.0 - outcome_rank * 8
-    reasons = [f"Целевая метрика занимает место {outcome_rank + 1} среди гипотез о результате."]
-    cautions = ["Рейтинг является эвристикой и не заменяет предметный выбор исследовательского вопроса."]
-    if re.search(r"(outcome|target|result|conversion|success|churn|revenue|profit)", outcome, re.I):
-        score += 8
-        reasons.append("Название целевой метрики явно похоже на бизнес-результат.")
-    if outcome_card.get("is_near_constant"):
-        score -= 30
-        cautions.append("Целевая метрика почти константна.")
-    if float(outcome_card.get("missing_rate", 0)) >= 0.5:
-        score -= 20
-        cautions.append("В целевой метрике много пропусков.")
-    if treatment:
-        treatment_card = cards.get(treatment, {})
-        score += max(0, 8 - treatment_rank * 3)
-        reasons.append(f"Найден кандидат на воздействие {treatment!r}.")
-        if treatment_card.get("kind") == "binary":
-            score += 5
-            reasons.append("Воздействие бинарное и подходит для сравнения групп.")
-        if _looks_like_outcome_derived_treatment(outcome, treatment):
-            score -= 45
-            cautions.append("Воздействие похоже на производную от целевой метрики.")
-        if any(item.get("column") == treatment for item in roles.get("role_conflicts", [])):
-            score -= 35
-            cautions.append("Для воздействия найден конфликт ролей.")
-    if roles.get("time_candidates"):
-        score += 3
-        reasons.append("Есть временная ось.")
-    if roles.get("panel_entity_candidates"):
-        score += 3
-        reasons.append("Есть повторяющаяся единица наблюдения.")
-    return round(max(0.0, min(100.0, score)), 2), reasons, cautions
-
-
-def _select_specification_indexes(
-    specifications: list[dict[str, Any]],
-    *,
-    limit: int,
-) -> set[int]:
-    if not specifications or limit <= 0:
-        return set()
-    selected = [0]
-    used_outcomes = {str(specifications[0]["outcome"])}
-    for index, specification in enumerate(specifications[1:], start=1):
-        if len(selected) >= limit:
-            break
-        if float(specification.get("score", 0)) < 35:
-            continue
-        outcome = str(specification["outcome"])
-        if outcome not in used_outcomes:
-            selected.append(index)
-            used_outcomes.add(outcome)
-    for index in range(1, len(specifications)):
-        if len(selected) >= limit:
-            break
-        if index not in selected and float(specifications[index].get("score", 0)) >= 35:
-            selected.append(index)
-    return set(selected)
-
-
-def _roles_for_specification(
-    roles: dict[str, list[str]],
-    specification: dict[str, Any],
-) -> dict[str, list[str]]:
-    local_roles = {key: list(value) for key, value in roles.items()}
-    outcome = specification.get("outcome")
-    treatment = specification.get("treatment")
-    if outcome:
-        local_roles["outcome_candidates"] = _dedupe([str(outcome), *roles["outcome_candidates"]])
-    if treatment:
-        local_roles["treatment_candidates"] = _dedupe([str(treatment), *roles["treatment_candidates"]])
-    return local_roles
 
 
 def _sanitize_llm_research_questions(
@@ -1704,456 +1503,6 @@ def _build_method_cards(
     return cards[:6]
 
 
-def _prioritize_methods(
-    methods: list[dict[str, Any]],
-    roles: dict[str, list[str]],
-    profile: dict[str, Any],
-    method_safety_matrix: list[dict[str, Any]] | None = None,
-    available_pipeline_methods: set[str] | None = None,
-) -> dict[str, list[dict[str, str]]]:
-    safety_by_method = {
-        item["method"]: item for item in (method_safety_matrix or [])
-    }
-    methods_by_name = {item["method"]: item for item in methods}
-    possible = {
-        method: methods_by_name.get(method, {"method": method})
-        for method, safety in safety_by_method.items()
-        if safety.get("decision") != "blocked"
-    }
-    if available_pipeline_methods is not None:
-        for method in {"OLS", "Logistic Regression", "Poisson Regression"}:
-            if method not in available_pipeline_methods:
-                possible.pop(method, None)
-    blocked = [
-        methods_by_name.get(method, {"method": method, "reason": safety.get("why", "")})
-        for method, safety in safety_by_method.items()
-        if safety.get("decision") == "blocked"
-    ]
-
-    start_order = [
-        "Descriptive EDA",
-        "Correlation Screening",
-        "Confidence Intervals",
-        "Logistic Regression",
-        "Poisson Regression",
-        "OLS",
-    ]
-    after_checks_order = [
-        "Difference in Differences",
-        "TWFE",
-        "Propensity Score Matching",
-        "IPTW",
-        "Doubly Robust Estimator",
-        "Double Machine Learning",
-        "Causal Impact",
-        "Interrupted Time Series",
-        "Synthetic Control",
-        "A/B Test",
-        "Kaplan-Meier",
-        "Cox Proportional Hazards",
-        "Instrumental Variables",
-        "Regression Discontinuity",
-    ]
-
-    start_here = [
-        _priority_item(
-            method,
-            "начать здесь",
-            _priority_reason(method, roles, profile),
-        )
-        for method in start_order
-        if method in possible
-    ][:4]
-    after_checks = [
-        _priority_item(
-            method,
-            "после диагностик",
-            _priority_reason(method, roles, profile),
-        )
-        for method in after_checks_order
-        if method in possible
-    ]
-    too_early = [
-        _priority_item(
-            item["method"],
-            "пока рано",
-            str(safety_by_method.get(item["method"], {}).get("why", item["reason"])),
-        )
-        for item in blocked
-        if item["method"]
-    ]
-
-    return {
-        "start_here": start_here,
-        "after_checks": after_checks,
-        "too_early": too_early,
-    }
-
-
-def _priority_item(method: str, tier: str, reason: str) -> dict[str, str]:
-    return {"method": method, "tier": tier, "reason": reason}
-
-
-def _priority_reason(
-    method: str,
-    roles: dict[str, list[str]],
-    profile: dict[str, Any],
-) -> str:
-    outcome = _first(roles["outcome_candidates"]) or "outcome"
-    treatment = _first(roles["treatment_candidates"]) or "treatment"
-    if method == "Descriptive EDA":
-        return "Сначала нужно понять распределения, пропуски, выбросы и уровень строки данных."
-    if method == "Correlation Screening":
-        return "Полезно как быстрый поиск связей, но только для генерации гипотез."
-    if method == "Confidence Intervals":
-        return f"Можно оценить неопределенность вокруг {outcome!r} и базовых сравнений."
-    if method == "OLS":
-        return f"Хорошая первая модель для связи {outcome!r} с другими полями, без причинного вывода."
-    if method == "Logistic Regression":
-        return f"Целевая метрика {outcome!r} бинарная; логистическая модель оценивает вероятность события."
-    if method == "Poisson Regression":
-        return f"Целевая метрика {outcome!r} похожа на счетчик; Poisson моделирует ожидаемое количество событий."
-    if method in {"Difference in Differences", "TWFE"}:
-        return "Есть признаки панельных данных, времени и группы сравнения, но нужна дата события и проверка динамики до него."
-    if method in {"Propensity Score Matching", "IPTW", "Doubly Robust Estimator"}:
-        return f"Подходит для {treatment!r}, если факторы сравнения измерены заранее и группы похожи между собой."
-    if method == "Double Machine Learning":
-        return "Имеет смысл после проверки утечки информации и устойчивости простых моделей."
-    if method in {"Causal Impact", "Interrupted Time Series"}:
-        return "Нужна явная дата события и стабильный период до события."
-    if method == "Synthetic Control":
-        return "Нужны похожие объекты для сравнения и достаточно длинная временная история."
-    if method == "A/B Test":
-        return "Применимо только если группа действительно была назначена как в эксперименте."
-    if method == "Kaplan-Meier":
-        return "Найдены длительность наблюдения и бинарное событие; перед чтением кривой нужно проверить цензуру и единый старт наблюдения."
-    if method == "Cox Proportional Hazards":
-        return "Найдены duration, event и факторы сравнения; перед интерпретацией нужно проверить proportional hazards."
-    if method == "Instrumental Variables":
-        return "Найден явный кандидат на инструмент; предметно защитите relevance, independence и exclusion restriction."
-    if method == "Regression Discontinuity":
-        return "Найден running variable или порог; проверьте отсутствие манипуляций и устойчивость к ширине окна."
-    return f"Найдено {profile['rows']} строк; метод требует ручной проверки предпосылок."
-
-
-def _build_method_safety_matrix(
-    profile: dict[str, Any],
-    roles: dict[str, list[str]],
-) -> list[dict[str, Any]]:
-    outcome = _first(roles["outcome_candidates"])
-    treatment = _first(roles["treatment_candidates"])
-    time_col = _first(roles["time_candidates"])
-    entity = _first(roles["panel_entity_candidates"])
-    controls = roles["control_candidates"][:6]
-    duration = _find_duration_column(profile)
-    event = _find_event_column(profile)
-    instrument = _find_instrument_candidate(profile, roles)
-    running_variable = _find_running_variable_candidate(profile, roles)
-    intervention = _find_intervention_candidate(profile)
-    has_randomization = _has_randomization_design(profile)
-    entity_count = _column_unique_count(profile, entity)
-    outcome_kind = _column_kind_by_name(profile, outcome)
-    outcome_family = _build_outcome_model(profile, roles)["family"]
-
-    has_outcome = bool(outcome)
-    has_treatment = bool(treatment)
-    has_time = bool(time_col)
-    has_entity = bool(entity)
-    has_controls = bool(controls)
-    has_role_conflict = bool(roles["role_conflicts"])
-    rows = int(profile["rows"])
-
-    matrix = [
-        _safety_item(
-            method="Descriptive EDA",
-            decision="ready",
-            why="Описательный разбор почти всегда полезен: он не обещает причинность и помогает увидеть пропуски, выбросы и уровень строки.",
-            required_columns=[],
-            assumptions=["Строка данных означает одну понятную единицу наблюдения."],
-            diagnostics=["профиль пропусков", "распределения", "дубли", "константные поля"],
-            do_not_interpret_as=["доказательство эффекта", "прогноз", "причинный вывод"],
-            what_would_change_decision=["Если непонятно, что означает одна строка, сначала нужен data contract."],
-        ),
-        _safety_item(
-            method="Correlation Screening",
-            decision="ready" if len(profile["numeric_columns"]) >= 2 else "blocked",
-            why="Можно искать пары метрик, которые движутся вместе, но это только генератор гипотез.",
-            required_columns=profile["numeric_columns"][:2],
-            assumptions=["Числовые поля измерены на одном разумном уровне строки."],
-            diagnostics=["Spearman/Pearson", "производные метрики", "общие знаменатели"],
-            do_not_interpret_as=["причину", "эффект воздействия", "важность признака"],
-            what_would_change_decision=["Метод блокируется, если меньше двух числовых полей."],
-        ),
-        _safety_item(
-            method="OLS",
-            decision="draft" if has_outcome and has_controls and outcome_family == "continuous" else "blocked",
-            why="Регрессия полезна как черновая карта ассоциаций, но сама по себе не доказывает причинный эффект.",
-            required_columns=[name for name in [outcome, *controls[:2]] if name],
-            assumptions=["Нет утечки из будущего.", "Факторы не являются формульными компонентами целевой метрики."],
-            diagnostics=["остатки", "мультиколлинеарность", "устойчивость коэффициентов", "опасные производные поля"],
-            do_not_interpret_as=["причинный эффект", "рекомендацию к действию без дизайна исследования"],
-            what_would_change_decision=["Если целевая метрика почти считается из факторов, OLS нужно останавливать."],
-        ),
-        _safety_item(
-            method="Logistic Regression",
-            decision="draft" if has_outcome and has_controls and outcome_family == "binary" else "blocked",
-            why="Логистическая регрессия подходит для моделирования вероятности бинарного события, но не доказывает причинное влияние факторов.",
-            required_columns=[name for name in [outcome, *controls[:3]] if name],
-            assumptions=["Целевая метрика бинарная.", "Нет утечки из будущего.", "Наблюдения разбиты на train/validation корректно."],
-            diagnostics=["баланс классов", "ROC-AUC и PR-AUC", "калибровка", "устойчивость коэффициентов"],
-            do_not_interpret_as=["причинный эффект", "гарантию наступления события"],
-            what_would_change_decision=["При сильном дисбалансе классов важнее PR-AUC, recall и калибровка, а не accuracy."],
-        ),
-        _safety_item(
-            method="Poisson Regression",
-            decision="draft" if has_outcome and has_controls and outcome_family == "count" else "blocked",
-            why="Poisson-регрессия подходит для неотрицательных счетчиков, но требует проверки overdispersion.",
-            required_columns=[name for name in [outcome, *controls[:3]] if name],
-            assumptions=["Целевая метрика является счетчиком.", "Среднее и дисперсия не расходятся слишком сильно.", "Нет утечки из будущего."],
-            diagnostics=["overdispersion", "нулевая инфляция", "остатки", "Negative Binomial как альтернатива"],
-            do_not_interpret_as=["причинный эффект", "подходящую модель при сильной overdispersion без проверки"],
-            what_would_change_decision=["Если дисперсия сильно выше среднего, предпочтительнее Negative Binomial."],
-        ),
-        _safety_item(
-            method="Confidence Intervals",
-            decision="ready" if has_outcome and rows >= 30 else "draft" if has_outcome else "blocked",
-            why="Интервалы помогают говорить не только о среднем, но и о неопределенности оценки.",
-            required_columns=[outcome] if outcome else [],
-            assumptions=["Наблюдения не являются грубо задублированными.", "Единица анализа выбрана заранее."],
-            diagnostics=["размер выборки", "скошенность", "выбросы", "кластеризация наблюдений"],
-            do_not_interpret_as=["гарантию истины", "каузальный эффект"],
-            what_would_change_decision=["Если строк мало или есть зависимость внутри пользователей/команд, нужны bootstrap или кластерные ошибки."],
-        ),
-        _safety_item(
-            method="A/B Test",
-            decision="draft" if has_outcome and has_treatment and has_randomization and not has_role_conflict else "blocked",
-            why="A/B-тест можно читать причинно только если группа назначалась случайно, а не возникла из поведения пользователя.",
-            required_columns=[name for name in [outcome, treatment] if name],
-            assumptions=["Случайное назначение групп.", "Один юнит не попадает в несколько групп.", "Плановое распределение групп известно.", "Юниты независимы."],
-            diagnostics=["единица рандомизации", "SRM против планового распределения", "баланс до эксперимента", "CUPED", "правильный уровень строки метрики"],
-            do_not_interpret_as=["эксперимент, если группа не была рандомизирована"],
-            what_would_change_decision=["Явные единица рандомизации, плановая доля и подтверждённые baseline-поля усиливают рекомендацию."],
-        ),
-        _safety_item(
-            method="Difference in Differences",
-            decision="draft" if has_outcome and has_treatment and has_time and has_entity and not has_role_conflict else "blocked",
-            why="DiD требует treated/control и pre/post структуру; без проверки динамики до события вывод опасен.",
-            required_columns=[name for name in [entity, time_col, treatment, outcome] if name],
-            assumptions=["До события группы двигались примерно параллельно.", "Состав групп не менялся из-за события.", "Воздействие после подключения не выключается без отдельного дизайна."],
-            diagnostics=["аудит когорт подключения", "pre-trends", "event-study", "placebo date", "объектный интервал"],
-            do_not_interpret_as=["эффект запуска без проверки pre-trends"],
-            what_would_change_decision=["Явная дата запуска и график динамики до события могут поднять метод из draft в ready."],
-        ),
-        _safety_item(
-            method="TWFE",
-            decision="draft" if has_outcome and has_treatment and has_time and has_entity and not has_role_conflict else "blocked",
-            why="TWFE нужен для панелей, но особенно рискован при поэтапном подключении и разных эффектах по группам.",
-            required_columns=[name for name in [entity, time_col, treatment, outcome] if name],
-            assumptions=["Фиксированные эффекты корректно описывают стабильные различия.", "Нет плохого staggered adoption смещения."],
-            diagnostics=["баланс панели", "кластерные ошибки", "event-study", "проверка по когортам подключения"],
-            do_not_interpret_as=["универсальный DiD без диагностики"],
-            what_would_change_decision=["При поэтапном подключении лучше добавить cohort/event-study дизайн."],
-        ),
-        _safety_item(
-            method="Propensity Score Matching",
-            decision="draft" if has_outcome and has_treatment and has_controls and rows >= 50 and not has_role_conflict else "blocked",
-            why="PSM полезен только если группы можно сравнить по факторам, измеренным до воздействия.",
-            required_columns=[name for name in [outcome, treatment, *controls[:2]] if name],
-            assumptions=["Нет важного ненаблюдаемого смешения.", "Есть пересечение распределений групп.", "Факторы сравнения измерены до воздействия."],
-            diagnostics=["SMD до и после", "пересечение вероятностей попадания в группы", "потеря наблюдений после подбора похожих объектов"],
-            do_not_interpret_as=["полное решение проблемы selection bias"],
-            what_would_change_decision=["Плохой overlap или большие SMD после matching должны остановить интерпретацию."],
-        ),
-        _safety_item(
-            method="IPTW",
-            decision="draft" if has_outcome and has_treatment and has_controls and rows >= 50 and not has_role_conflict else "blocked",
-            why="IPTW строит псевдопопуляцию весами, поэтому особенно чувствителен к экстремальным propensity score.",
-            required_columns=[name for name in [outcome, treatment, *controls[:2]] if name],
-            assumptions=["Положительная вероятность попасть в любую группу для похожих наблюдений.", "Нет ненаблюдаемого смешения."],
-            diagnostics=["экстремальные веса", "стабилизированные веса", "баланс после взвешивания", "обрезка экстремальных весов"],
-            do_not_interpret_as=["надежный эффект без проверки весов"],
-            what_would_change_decision=["Экстремальные веса или слабый overlap переводят метод в blocked."],
-        ),
-        _safety_item(
-            method="Doubly Robust Estimator",
-            decision="draft" if has_outcome and has_treatment and has_controls and rows >= 100 and not has_role_conflict else "blocked",
-            why="Doubly Robust полезен после propensity/outcome моделей, но не отменяет требования к данным до воздействия.",
-            required_columns=[name for name in [outcome, treatment, *controls[:3]] if name],
-            assumptions=["Хотя бы одна из двух моделей хорошо задана.", "Факторы сравнения не являются post-treatment."],
-            diagnostics=["качество модели вероятности попасть в воздействие", "качество модели целевой метрики", "баланс", "чувствительность к набору факторов"],
-            do_not_interpret_as=["автоматически надежную каузальную оценку"],
-            what_would_change_decision=["Если propensity/overlap плохие, сначала чинить дизайн, а не estimator."],
-        ),
-        _safety_item(
-            method="Double Machine Learning",
-            decision="draft" if has_outcome and has_treatment and len(controls) >= 2 and rows >= 200 and not has_role_conflict else "blocked",
-            why="DML имеет смысл, когда есть много факторов и достаточно строк для перекрёстного обучения; на маленьких данных он часто создаёт иллюзию строгости.",
-            required_columns=[name for name in [outcome, treatment, *controls[:3]] if name],
-            assumptions=["Нет утечки информации.", "Факторы измерены до воздействия.", "Вспомогательные модели стабильны на разбиениях."],
-            diagnostics=["перекрёстное обучение", "чувствительность к моделям", "проверка на более позднем периоде", "пост-фактум признаки"],
-            do_not_interpret_as=["черный ящик, который сам доказал причинность"],
-            what_would_change_decision=["Меньше 200 строк или мало факторов лучше оставить для простых моделей и EDA."],
-        ),
-        _safety_item(
-            method="Causal Impact",
-            decision="draft" if has_outcome and has_time and intervention and rows >= 30 else "blocked",
-            why="Causal Impact требует понятной даты события и временного ряда, который можно прогнозировать по периоду до события.",
-            required_columns=[name for name in [time_col, outcome] if name],
-            assumptions=["Есть стабильный pre-period.", "Нет одновременных внешних шоков.", "Контрольные ряды не затронуты событием."],
-            diagnostics=["регулярность временной сетки", "длина pre-period", "сезонность", "контрольные ряды"],
-            do_not_interpret_as=["эффект события без явной даты события"],
-            what_would_change_decision=["Явная колонка даты запуска или параметр события нужны для настоящего запуска."],
-        ),
-        _safety_item(
-            method="Interrupted Time Series",
-            decision="draft" if has_outcome and has_time and intervention and rows >= 30 else "blocked",
-            why="ITS смотрит перелом тренда после события, но легко путает событие с сезонностью или внешним шоком.",
-            required_columns=[name for name in [time_col, outcome] if name],
-            assumptions=["Одна понятная точка вмешательства.", "До события тренд достаточно стабилен."],
-            diagnostics=["pre-trend", "autocorrelation", "сезонность", "placebo cutoff"],
-            do_not_interpret_as=["доказательство без контрольного ряда"],
-            what_would_change_decision=["Контрольный ряд или несколько placebo cutoff сильно повышают доверие."],
-        ),
-        _safety_item(
-            method="Synthetic Control",
-            decision="draft" if has_outcome and has_time and has_entity and intervention and entity_count >= 3 else "blocked",
-            why="Synthetic Control нужен, когда есть один/несколько затронутых объектов и пул похожих доноров.",
-            required_columns=[name for name in [entity, time_col, outcome] if name],
-            assumptions=["Доноры не затронуты событием.", "До события можно хорошо восстановить траекторию treated объекта."],
-            diagnostics=["качество pre-period fit", "donor weights", "placebo по донорам", "длина истории до события"],
-            do_not_interpret_as=["метод без donor pool"],
-            what_would_change_decision=["Если объектов-доноров меньше трех или pre-period короткий, метод блокируется."],
-        ),
-        _safety_item(
-            method="Instrumental Variables",
-            decision="draft" if instrument and has_outcome and has_treatment else "blocked",
-            why="IV нельзя выбирать автоматически без предметной защиты exclusion restriction.",
-            required_columns=[name for name in [outcome, treatment, instrument] if name],
-            assumptions=["Инструмент влияет на outcome только через воздействие.", "Инструмент связан с воздействием.", "Инструмент не связан с скрытыми причинами outcome."],
-            diagnostics=["first stage", "слабый инструмент", "exclusion restriction как бизнес-допущение", "overidentification при нескольких инструментах"],
-            do_not_interpret_as=["валидный IV только потому, что поле похоже на инструмент"],
-            what_would_change_decision=["Нужен явный дизайн: лотерея, eligibility, distance, assignment rule или внешнее правило назначения."],
-        ),
-        _safety_item(
-            method="Regression Discontinuity",
-            decision="draft" if running_variable and has_outcome else "blocked",
-            why="RD работает около порога; без явного running variable и cutoff его нельзя честно запускать.",
-            required_columns=[name for name in [outcome, running_variable] if name],
-            assumptions=["Наблюдения не манипулируют попаданием выше/ниже порога.", "Вокруг cutoff группы похожи."],
-            diagnostics=["density test", "баланс ковариат около cutoff", "bandwidth sensitivity", "визуальный скачок"],
-            do_not_interpret_as=["обычную регрессию по числовому скору"],
-            what_would_change_decision=["Явная колонка cutoff/threshold или бизнес-правило порога нужны для draft."],
-        ),
-        _safety_item(
-            method="Kaplan-Meier",
-            decision="draft" if duration and event else "blocked",
-            why="KM подходит для time-to-event, если есть длительность наблюдения и бинарный факт события.",
-            required_columns=[name for name in [duration, event] if name],
-            assumptions=["Duration считается от одного понятного старта.", "Censoring трактуется одинаково во всех строках."],
-            diagnostics=["доля событий", "цензура", "нулевые/отрицательные duration", "разные стартовые точки"],
-            do_not_interpret_as=["причинный эффект факторов на событие"],
-            what_would_change_decision=["Без event или duration survival-анализ блокируется."],
-        ),
-        _safety_item(
-            method="Cox Proportional Hazards",
-            decision="draft" if duration and event and has_controls else "blocked",
-            why="Cox сравнивает hazard с учетом факторов, но требует отдельной проверки proportional hazards.",
-            required_columns=[name for name in [duration, event, *controls[:2]] if name],
-            assumptions=["Отношение hazard примерно стабильно во времени.", "Факторы измерены до события."],
-            diagnostics=["proportional hazards", "цензура", "time-varying effects", "малое число событий"],
-            do_not_interpret_as=["простое изменение вероятности события в процентах"],
-            what_would_change_decision=["Нарушение proportional hazards переводит задачу к stratified/time-varying моделям."],
-        ),
-    ]
-    return matrix
-
-
-def _safety_item(
-    *,
-    method: str,
-    decision: str,
-    why: str,
-    required_columns: list[str],
-    assumptions: list[str],
-    diagnostics: list[str],
-    do_not_interpret_as: list[str],
-    what_would_change_decision: list[str],
-) -> dict[str, Any]:
-    support = _method_support_contract(method)
-    return {
-        "method": method,
-        "decision": decision,
-        "calculation_support": CALCULATION_SUPPORT.get(method, "recognized_only"),
-        "support_level": support["support_level"],
-        "sampling_policy": support["sampling_policy"],
-        "why": why,
-        "required_columns": [name for name in required_columns if name],
-        "assumptions": assumptions,
-        "diagnostics": diagnostics,
-        "do_not_interpret_as": do_not_interpret_as,
-        "what_would_change_decision": what_would_change_decision,
-    }
-
-
-def _apply_pipeline_decisions_to_safety(
-    matrix: list[dict[str, Any]],
-    pipelines: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    stopped_by_method = {
-        str(pipeline.get("method")): pipeline
-        for pipeline in pipelines
-        if pipeline.get("status") == "stopped"
-    }
-    if "Difference in Differences" in stopped_by_method:
-        stopped_by_method["TWFE"] = stopped_by_method["Difference in Differences"]
-    result: list[dict[str, Any]] = []
-    for item in matrix:
-        updated = dict(item)
-        pipeline = stopped_by_method.get(str(item["method"]))
-        if pipeline:
-            reasons = _pipeline_blocking_messages(pipeline)
-            updated["decision"] = "blocked"
-            updated["why"] = str(
-                (reasons or [pipeline.get("question") or "Метод остановлен предварительной проверкой."])[0]
-            )
-            updated["blocking_reasons"] = reasons
-        result.append(updated)
-    return result
-
-
-def _pipeline_blocking_messages(pipeline: dict[str, Any]) -> list[str]:
-    """Извлекает именно причины остановки, не смешивая их с положительными score-фразами."""
-    rows = pipeline.get("result_table") or []
-    row_reasons = []
-    for row in rows:
-        decision = str(row.get("decision") or row.get("решение") or "").lower()
-        reason = row.get("reason") or row.get("причина")
-        if reason and any(token in decision for token in ("останов", "скрыт", "исключ", "не интерпрет")):
-            row_reasons.append(str(reason))
-    explicit = [str(reason) for reason in pipeline.get("blocking_reasons") or [] if str(reason).strip()]
-    if row_reasons:
-        return _dedupe(row_reasons)
-    if explicit:
-        return _dedupe(explicit)
-    score_reasons = [str(reason) for reason in pipeline.get("score_reasons") or [] if str(reason).strip()]
-    return score_reasons[:1]
-
-
-def _apply_safety_to_methods(
-    methods: list[dict[str, Any]],
-    matrix: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    safety_by_method = {str(item["method"]): item for item in matrix}
-    result: list[dict[str, Any]] = []
-    for method in methods:
-        updated = dict(method)
-        safety = safety_by_method.get(str(method["method"]))
-        if safety:
-            updated["safety_decision"] = safety["decision"]
-            updated["status"] = "blocked" if safety["decision"] == "blocked" else "possible"
-            updated["reason"] = safety["why"]
-        result.append(updated)
-    return result
 
 
 
@@ -2725,12 +2074,17 @@ def _normalize_insights(insights: list[dict[str, Any]]) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for insight in insights[:5]:
         item = dict(insight)
+        from_llm = bool(item.pop("_from_llm", False))
         item.setdefault("claim_type", _guess_claim_type(item))
-        item.setdefault("evidence_refs", [])
-        item.setdefault(
-            "evidence_status",
-            "linked_to_computed_evidence" if item["evidence_refs"] else "hypothesis_without_direct_evidence",
-        )
+        if from_llm:
+            item["evidence_refs"] = []
+            item["evidence_status"] = "hypothesis_without_direct_evidence"
+        else:
+            item.setdefault("evidence_refs", [])
+            item.setdefault(
+                "evidence_status",
+                "linked_to_computed_evidence" if item["evidence_refs"] else "hypothesis_without_direct_evidence",
+            )
         normalized.append(item)
     return normalized
 
@@ -2844,58 +2198,6 @@ def _method_diagnostics(method: str) -> list[str]:
     return diagnostics.get(method, ["пропуски", "выбросы", "устойчивость результата"])
 
 
-def _build_pre_modeling_checklist(
-    profile: dict[str, Any],
-    roles: dict[str, list[str]],
-    associations: list[dict[str, Any]],
-) -> list[dict[str, str]]:
-    checklist = [
-        {
-            "title": "Единица наблюдения",
-            "body": "Зафиксировать уровень строки: строка это пользователь, сотрудник-месяц, сессия или другая единица.",
-        },
-        {
-            "title": "Пропуски и качество данных",
-            "body": "Проверить колонки с высокой долей пропусков и понять, пропуск случаен или систематичен.",
-        },
-        {
-            "title": "Производные метрики",
-            "body": "Разделить исходные метрики и производные показатели, чтобы не моделировать одно и то же дважды.",
-        },
-        {
-            "title": "Leakage",
-            "body": "Убрать признаки, которые могли быть посчитаны после outcome или напрямую из outcome.",
-        },
-    ]
-    if roles["treatment_candidates"]:
-        checklist.append(
-            {
-                "title": "Баланс treatment/control",
-                "body": "Сравнить группы до моделирования: размеры, controls, overlap и экстремальные propensity score.",
-            }
-        )
-    if roles["time_candidates"]:
-        checklist.append(
-            {
-                "title": "Временная структура",
-                "body": "Проверить сезонность, gaps, pre-period и точную дату события или запуска.",
-            }
-        )
-    if associations:
-        checklist.append(
-            {
-                "title": "Сильные ассоциации",
-                "body": "Проверить, не являются ли сильные корреляции следствием общего знаменателя или формулы.",
-            }
-        )
-    if profile["rows"] < 100:
-        checklist.append(
-            {
-                "title": "Размер выборки",
-                "body": "Для причинных методов выборка мала; лучше начать с описательной статистики и сбора данных.",
-            }
-        )
-    return checklist[:8]
 
 
 def _build_report_next_steps(
@@ -3451,101 +2753,6 @@ def _build_alternative_specification_pipelines(
     return result
 
 
-def _annotate_pipelines_with_specification(
-    pipelines: list[dict[str, Any]],
-    specification: dict[str, Any],
-    *,
-    primary: bool,
-) -> list[dict[str, Any]]:
-    specification_id = str(specification.get("specification_id", "spec-1"))
-    annotated = []
-    for pipeline in pipelines:
-        updated = dict(pipeline)
-        if not primary:
-            updated["id"] = f"{pipeline.get('id', 'pipeline')}--{specification_id}"
-            contract = dict(updated.get("method_contract") or {})
-            result = dict(contract.get("result") or {})
-            result["pipeline_id"] = updated["id"]
-            contract["result"] = result
-            updated["method_contract"] = contract
-        updated["specification_id"] = specification_id
-        updated["research_specification"] = {
-            "rank": specification.get("rank"),
-            "outcome": specification.get("outcome"),
-            "treatment": specification.get("treatment"),
-            "score": specification.get("score"),
-            "primary": primary,
-        }
-        updated["featured_in_html"] = False
-        updated["governance_contract"] = GovernanceContract.from_pipeline(updated).to_dict()
-        annotated.append(updated)
-    return annotated
-
-
-def _mark_featured_pipelines(
-    pipelines: list[dict[str, Any]],
-    specifications: list[dict[str, Any]],
-    *,
-    limit: int,
-) -> list[dict[str, Any]]:
-    selected_spec_ids = [
-        str(specification["specification_id"])
-        for specification in specifications
-        if specification.get("selected_for_calculation")
-    ]
-    has_ab_design = any(
-        pipeline.get("method") == "A/B Test"
-        and pipeline.get("status") in {"ready", "draft"}
-        for pipeline in pipelines
-    )
-    featured_ids: list[str] = []
-    for specification_id in selected_spec_ids:
-        candidates = [
-            pipeline
-            for pipeline in pipelines
-            if pipeline.get("specification_id") == specification_id
-            and pipeline.get("status") in {"ready", "draft"}
-        ]
-        if candidates:
-            featured_ids.append(str(sorted(candidates, key=_featured_pipeline_sort_key)[0].get("id")))
-        if len(featured_ids) >= limit:
-            break
-    for pipeline in sorted(pipelines, key=_featured_pipeline_sort_key):
-        if len(featured_ids) >= limit:
-            break
-        if has_ab_design and pipeline.get("method") == "Logistic Regression" and pipeline.get("status") == "stopped":
-            continue
-        pipeline_id = str(pipeline.get("id"))
-        if pipeline_id not in featured_ids:
-            featured_ids.append(pipeline_id)
-    stopped = sorted(
-        [
-            pipeline
-            for pipeline in pipelines
-            if pipeline.get("status") == "stopped" and pipeline.get("blocking_reasons")
-            and set(pipeline.get("blocking_reason_codes") or []) != {"missing_assignment_rule"}
-            and not (has_ab_design and pipeline.get("method") == "Logistic Regression")
-        ],
-        key=lambda pipeline: (
-            -len(pipeline.get("blocking_reasons") or []),
-            -float(pipeline.get("score", 0)),
-        ),
-    )
-    if stopped and str(stopped[0].get("id")) not in featured_ids:
-        if len(featured_ids) >= limit:
-            featured_ids[-1] = str(stopped[0].get("id"))
-        else:
-            featured_ids.append(str(stopped[0].get("id")))
-    return [
-        {
-            **pipeline,
-            "featured_in_html": str(pipeline.get("id")) in featured_ids,
-            "featured_rank": featured_ids.index(str(pipeline.get("id"))) + 1
-            if str(pipeline.get("id")) in featured_ids
-            else None,
-        }
-        for pipeline in pipelines
-    ]
 
 
 def _apply_multiple_testing_audit(
@@ -3645,6 +2852,7 @@ def _apply_multiple_testing_audit(
         )
         pipeline["metrics"] = metrics
 
+    tests = _deduplicate_multiple_testing_records(tests)
     inferential_tests = [test for test in tests if test["test_role"] == "inferential"]
     diagnostic_tests = [test for test in tests if test["test_role"] == "diagnostic"]
     exploratory_tests = [test for test in inferential_tests if test["family"] == "exploratory_search"]
@@ -3747,10 +2955,10 @@ def _apply_multiple_testing_audit(
         "tests_count": len(tests),
         "inferential_tests_count": len(inferential_tests),
         "diagnostic_tests_count": len(diagnostic_tests),
-        "confirmatory_tests_count": sum(test["family"] in confirmatory_families for test in tests),
-        "primary_tests_count": sum(test["family"] == "confirmatory_primary" for test in tests),
-        "secondary_tests_count": sum(test["family"] == "confirmatory_secondary" for test in tests),
-        "guardrail_tests_count": sum(test["family"] == "confirmatory_guardrail" for test in tests),
+        "confirmatory_tests_count": len(confirmatory_tests),
+        "primary_tests_count": sum(test["family"] == "confirmatory_primary" for test in confirmatory_tests),
+        "secondary_tests_count": sum(test["family"] == "confirmatory_secondary" for test in confirmatory_tests),
+        "guardrail_tests_count": sum(test["family"] == "confirmatory_guardrail" for test in confirmatory_tests),
         "exploratory_tests_count": len(exploratory_tests),
         "correction_method": "Benjamini-Hochberg" if exploratory_tests else "not_applicable",
         "confirmatory_correction_method": "Holm" if confirmatory_tests else "not_applicable",
@@ -3853,9 +3061,13 @@ def _collect_nested_p_values(
                 "goodness_of_fit",
             }
             test_role = "diagnostic" if diagnostic_tokens & set(path) else "inferential"
+            family = metadata.get("family", "exploratory_search")
+            if value.get("publication_status") == "exploratory_diagnostic_only":
+                family = "exploratory_search"
             records.append(
                 {
                     **metadata,
+                    "family": family,
                     "p_value": p_value,
                     "container": value,
                     "test_role": test_role,
@@ -3869,6 +3081,39 @@ def _collect_nested_p_values(
         for index, nested in enumerate(value):
             if isinstance(nested, (dict, list)):
                 _collect_nested_p_values(nested, records, metadata, path=(*path, str(index)))
+
+
+def _deduplicate_multiple_testing_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Не считает повторное отображение одного двухгруппового A/B-контраста новым тестом."""
+    top_level_ab: dict[str, list[float]] = {}
+    pairwise_counts: dict[str, int] = {}
+    for record in records:
+        if record.get("method") != "A/B Test" or record.get("table_name") != "metrics":
+            continue
+        pipeline_id = str(record.get("pipeline_id"))
+        path = tuple(record.get("path") or ())
+        if not path:
+            top_level_ab.setdefault(pipeline_id, []).append(float(record["p_value"]))
+        elif path[:1] == ("pairwise_comparisons",):
+            pairwise_counts[pipeline_id] = pairwise_counts.get(pipeline_id, 0) + 1
+
+    deduplicated: list[dict[str, Any]] = []
+    for record in records:
+        pipeline_id = str(record.get("pipeline_id"))
+        path = tuple(record.get("path") or ())
+        is_duplicate_two_group_contrast = bool(
+            record.get("method") == "A/B Test"
+            and record.get("table_name") == "metrics"
+            and path[:1] == ("pairwise_comparisons",)
+            and pairwise_counts.get(pipeline_id) == 1
+            and any(
+                abs(float(record["p_value"]) - top_p) <= 1e-12
+                for top_p in top_level_ab.get(pipeline_id, [])
+            )
+        )
+        if not is_duplicate_two_group_contrast:
+            deduplicated.append(record)
+    return deduplicated
 
 
 def _multiple_testing_metric_label(test: dict[str, Any]) -> str:
@@ -4101,62 +3346,6 @@ def _generic_pipeline_preflight_reasons(pipeline: dict[str, Any]) -> list[str]:
     return reasons
 
 
-def _build_pipeline_specification(
-    pipeline: dict[str, Any],
-    roles: dict[str, list[str]],
-) -> dict[str, Any]:
-    metrics = pipeline.get("metrics") or {}
-    outcome = metrics.get("outcome") or _first(roles.get("outcome_candidates", []))
-    exposure = metrics.get("treatment")
-    if not exposure and pipeline.get("claim_type") == "causal candidate":
-        exposure = _first(roles.get("treatment_candidates", []))
-    predictors = list(pipeline.get("predictors") or [])
-    if not predictors:
-        predictors = [
-            str(row["term"])
-            for row in pipeline.get("result_table") or []
-            if row.get("term") not in {None, "const"}
-        ]
-    status = str(pipeline.get("status", "draft"))
-    blocking_reasons = list(pipeline.get("blocking_reasons") or [])
-    if status == "stopped" and not blocking_reasons:
-        blocking_reasons = list(pipeline.get("score_reasons") or [])[:3]
-    return {
-        "method": str(pipeline.get("method", "")),
-        "claim_type": str(pipeline.get("claim_type", "descriptive")),
-        "outcome": outcome,
-        "exposure": exposure,
-        "predictors": predictors,
-        "preflight_passed": status != "stopped",
-        "blocking_reasons": blocking_reasons,
-    }
-
-
-def _pipeline_sort_key(pipeline: dict[str, Any]) -> tuple[int, float]:
-    status_rank = {"ready": 0, "draft": 1, "stopped": 2, "manual": 3}
-    return (status_rank.get(str(pipeline.get("status", "draft")), 1), -float(pipeline.get("score", 0)))
-
-
-def _featured_pipeline_sort_key(pipeline: dict[str, Any]) -> tuple[int, int, float]:
-    """Поднимает распознанный дизайн выше общих описательных альтернатив."""
-    design_priority = {
-        "A/B Test": 0,
-        "Difference in Differences": 0,
-        "Kaplan-Meier": 0,
-        "Propensity Score Matching": 0,
-        "IPTW": 0,
-        "Instrumental Variables": 0,
-        "Regression Discontinuity": 0,
-        "Interrupted Time Series": 0,
-        "Synthetic Control": 0,
-        "Doubly Robust Estimator": 0,
-        "Double Machine Learning": 0,
-        "OLS": 1,
-        "Logistic Regression": 1,
-        "Poisson Regression": 1,
-    }
-    status_rank, score_rank = _pipeline_sort_key(pipeline)
-    return (design_priority.get(str(pipeline.get("method")), 2), status_rank, score_rank)
 
 
 
@@ -4428,7 +3617,7 @@ def _ask_llm_for_markup(
     except Exception as exc:
         return {
             "provider": getattr(llm_provider, "provider_name", "custom"),
-            "error": f"LLM-вызов не удался: {exc}",
+            "error": f"LLM-вызов не удался: {_llm_module.redact_public_text(exc)}",
             "insights": [],
         }
 
@@ -4440,22 +3629,81 @@ def _sanitize_llm_markup(
 ) -> dict[str, Any] | None:
     """Не позволяет техническому ответу LLM притвориться исследовательским инсайтом."""
     if not isinstance(markup, dict):
-        return markup
+        return {
+            "error": "LLM вернула невалидную структуру; использован детерминированный отчёт.",
+            "schema_warnings": ["Корневой ответ LLM должен быть JSON-объектом."],
+        }
     sanitized = dict(markup)
     raw_text = sanitized.pop("raw_text", None)
+    schema_warnings: list[str] = []
+
+    def safe_text(value: Any, *, limit: int = 600) -> str:
+        return _llm_module.redact_public_text(value)[:limit]
+
+    def list_of_dicts(key: str, *, limit: int) -> list[dict[str, Any]]:
+        raw = sanitized.get(key)
+        if raw in (None, ""):
+            return []
+        if not isinstance(raw, list):
+            schema_warnings.append(f"{key}: ожидался список объектов; секция скрыта.")
+            return []
+        rows: list[dict[str, Any]] = []
+        for item in raw[:limit]:
+            if not isinstance(item, dict):
+                schema_warnings.append(f"{key}: элемент не является объектом; элемент скрыт.")
+                continue
+            cleaned = {
+                str(item_key): safe_text(item_value, limit=900)
+                if isinstance(item_value, str)
+                else item_value
+                for item_key, item_value in item.items()
+                if isinstance(item_key, str)
+            }
+            rows.append(cleaned)
+        return rows
+
+    def list_of_strings(key: str, *, limit: int) -> list[str]:
+        raw = sanitized.get(key)
+        if raw in (None, ""):
+            return []
+        if not isinstance(raw, list):
+            schema_warnings.append(f"{key}: ожидался список строк; секция скрыта.")
+            return []
+        return [safe_text(item, limit=400) for item in raw[:limit] if isinstance(item, str)]
+
+    for key in ("error", "diagnostic", "provider", "model"):
+        if isinstance(sanitized.get(key), str):
+            sanitized[key] = safe_text(sanitized[key], limit=600)
+
+    for key in ("column_markup", "research_questions", "method_cards"):
+        if key in sanitized:
+            sanitized[key] = list_of_dicts(key, limit=100 if key == "column_markup" else 8)
+    if "insights" in sanitized:
+        insights = list_of_dicts("insights", limit=5)
+        for item in insights:
+            item["_from_llm"] = True
+            item.pop("evidence_refs", None)
+            item.pop("evidence_status", None)
+        sanitized["insights"] = insights
+    if "recommended_next_steps" in sanitized:
+        sanitized["recommended_next_steps"] = list_of_strings("recommended_next_steps", limit=8)
     has_structured_content = any(
         isinstance(sanitized.get(key), list) and bool(sanitized.get(key))
         for key in ("column_markup", "research_questions", "method_cards", "recommended_next_steps")
     )
+    if schema_warnings:
+        sanitized["schema_warnings"] = schema_warnings[:10]
     if raw_text is not None and include_raw_diagnostics:
-        sanitized["diagnostic_raw_text"] = str(raw_text)[:1200]
+        sanitized["diagnostic_raw_text"] = safe_text(raw_text, limit=1200)
     if raw_text is not None and not has_structured_content:
         result = {
             "error": "LLM вернула невалидный JSON; использован детерминированный отчёт.",
             "diagnostic": "Сырой ответ LLM скрыт; включите debug_llm_raw_response для локальной отладки.",
         }
+        if schema_warnings:
+            result["schema_warnings"] = schema_warnings[:10]
         if include_raw_diagnostics:
-            result["diagnostic_raw_text"] = str(raw_text)[:1200]
+            result["diagnostic_raw_text"] = safe_text(raw_text, limit=1200)
         return result
     return sanitized
 
@@ -4582,16 +3830,6 @@ def _association_example(associations: list[dict[str, Any]]) -> str:
     )
 
 
-def _looks_like_outcome_derived_treatment(outcome: str, treatment: str) -> bool:
-    treatment_text = treatment.lower()
-    if not re.search(r"(low|high|threshold|bucket|segment|band|flag)", treatment_text):
-        return False
-    normalize = lambda value: {
-        token.rstrip("s")
-        for token in _name_tokens(value)
-        if token not in {"low", "high", "threshold", "bucket", "segment", "band", "flag", "total"}
-    }
-    return bool(normalize(outcome) & normalize(treatment))
 
 def _association_risk_note(left: str, right: str) -> str:
     left_prefix = left.split("_")[0]

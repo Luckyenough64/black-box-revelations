@@ -4,7 +4,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from release_harness import DEFAULT_RELEASE_REPLICATIONS, run_release_harness, write_release_report
+from release_harness import (
+    DEFAULT_RELEASE_REPLICATIONS,
+    release_report_exit_code,
+    run_release_harness,
+    write_release_report,
+)
 
 
 def test_release_harness_checks_static_release_contract() -> None:
@@ -32,6 +37,17 @@ def test_release_harness_can_write_json_artifact() -> None:
 
     assert report["decision"] == "passed"
     assert report["summary"]["total"] >= 10
+
+
+def test_release_cli_exit_code_follows_saved_report_decision() -> None:
+    with TemporaryDirectory() as temporary_directory:
+        passed = Path(temporary_directory) / "passed.json"
+        failed = Path(temporary_directory) / "failed.json"
+        passed.write_text(json.dumps({"decision": "passed"}), encoding="utf-8")
+        failed.write_text(json.dumps({"decision": "failed"}), encoding="utf-8")
+
+        assert release_report_exit_code(passed) == 0
+        assert release_report_exit_code(failed) == 1
 
 
 def test_release_harness_can_run_agent_validation() -> None:

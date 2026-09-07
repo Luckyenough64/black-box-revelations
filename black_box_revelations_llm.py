@@ -9,6 +9,22 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
+SECRET_OR_INTERNAL_PATTERNS = (
+    re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
+    re.compile(r"vamcl[A-Za-z0-9_-]{12,}", re.I),
+    re.compile(r"(?i)(api[_-]?key|api[_-]?token|bearer)\s*[:=]\s*['\"]?[A-Za-z0-9_.-]{12,}"),
+    re.compile(r"https?://[^\s\"']*(?:gateway|internal|corp|proton|localhost|127\.0\.0\.1)[^\s\"']*", re.I),
+)
+
+
+def redact_public_text(value: Any) -> str:
+    """Удаляет секреты и внутренние URL из сообщений, которые попадут в отчёт."""
+    text = str(value)
+    for pattern in SECRET_OR_INTERNAL_PATTERNS:
+        text = pattern.sub("[redacted]", text)
+    return text[:600]
+
+
 class LLMProvider(Protocol):
     """Минимальный контракт LLM-провайдера для семантического обогащения отчёта."""
 
@@ -62,7 +78,7 @@ class OpenAICompatibleProvider:
                 "model": self.model,
                 "ok": False,
                 "status": "error",
-                "message": f"LLM preflight не прошёл: {exc}",
+                "message": f"LLM preflight не прошёл: {redact_public_text(exc)}",
             }
 
     def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
@@ -82,7 +98,7 @@ class OpenAICompatibleProvider:
         except Exception as exc:
             return {
                 "provider": self.provider_name,
-                "error": f"LLM-вызов не удался: {exc}",
+                "error": f"LLM-вызов не удался: {redact_public_text(exc)}",
                 "insights": [],
             }
         parsed = parse_llm_json_response(raw_text)
@@ -144,7 +160,7 @@ def build_dataframe_markup_prompt(
                 "interference_assumption",
             }
         },
-        "columns": profile["column_cards"],
+        "columns": _llm_safe_column_cards(profile["column_cards"]),
         "auto_roles": roles,
         "top_associations": associations[:8],
     }
@@ -173,11 +189,52 @@ def build_dataframe_markup_prompt(
     )
 
 
+def _llm_safe_column_cards(column_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Готовит профиль колонок для LLM без исходных текстовых значений ячеек."""
+    safe_cards: list[dict[str, Any]] = []
+    allowed_keys = {
+        "name",
+        "kind",
+        "description",
+        "missing",
+        "missing_rate",
+        "unique",
+        "unique_rate",
+        "is_binary",
+        "is_constant",
+        "is_near_constant",
+        "is_unique_identifier",
+        "is_repeated_entity",
+        "is_status_code",
+        "is_service_flag",
+        "has_nested_values",
+        "measurement_stage",
+        "stats",
+        "placeholder_date_rate",
+    }
+    for card in column_cards:
+        safe = {key: value for key, value in card.items() if key in allowed_keys}
+        if "top_values" in card:
+            safe["top_values_redacted"] = [
+                {"rank": index + 1, "count": int(item.get("count", 0))}
+                for index, item in enumerate(card.get("top_values") or [])
+                if isinstance(item, dict)
+            ]
+        safe_cards.append(safe)
+    return safe_cards
+
+
 def parse_llm_json_response(raw_text: str) -> dict[str, Any]:
     """Парсит JSON-ответ LLM и возвращает диагностический объект при невалидном JSON."""
     json_text = extract_json(raw_text)
     try:
         parsed = json.loads(json_text)
+        if not isinstance(parsed, dict):
+            return {
+                "raw_text": raw_text,
+                "error": "Корневой ответ LLM должен быть JSON-объектом.",
+                "insights": [],
+            }
         parsed["raw_text"] = raw_text
         return parsed
     except json.JSONDecodeError:
@@ -195,6 +252,9 @@ def parse_llm_json_response(raw_text: str) -> dict[str, Any]:
 
 def extract_json(raw_text: str) -> str:
     """Достаёт JSON-объект из чистого текста или markdown-fence."""
+    stripped = raw_text.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return stripped
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_text, re.S)
     if fenced:
         return fenced.group(1)

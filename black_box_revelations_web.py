@@ -7,6 +7,7 @@ import io
 import json
 import re
 import sys
+import sysconfig
 from email.parser import BytesParser
 from email.policy import default
 from html import escape
@@ -22,6 +23,7 @@ from black_box_revelations import reveal_dataframe
 
 
 ROOT = Path(__file__).resolve().parent
+INSTALLED_DOCS_ROOT = Path(sysconfig.get_path("data")) / "black_box_revelations_docs"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_MAX_UPLOAD_MB = 25
@@ -447,8 +449,9 @@ def build_local_doc_html(route: str) -> str:
     filename = LOCAL_DOC_ROUTES.get(route)
     if not filename:
         raise WebUIError("Такой страницы документации нет.")
-    path = ROOT / filename
-    if not path.exists():
+    candidates = (ROOT / filename, INSTALLED_DOCS_ROOT / filename)
+    path = next((candidate for candidate in candidates if candidate.exists()), None)
+    if path is None:
         raise WebUIError(f"Локальный документ {filename} не найден.")
     return build_markdown_doc_html(filename, path.read_text(encoding="utf-8"))
 

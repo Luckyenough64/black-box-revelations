@@ -416,6 +416,8 @@ def _assumption_stress_tests_for(method: str) -> dict[str, dict[str, Any]]:
 
 
 def _certification_level(reference_checks: dict[str, dict[str, Any]], stress_tests: dict[str, dict[str, Any]]) -> str:
+    if not _benchmark_checks_pass(reference_checks, stress_tests):
+        return "failed_benchmark_gate"
     if any(item.get("status") == "missing" for item in reference_checks.values()):
         return "adversarial_checked"
     if any(item.get("reference_type") == "published_numeric_fixture" for item in reference_checks.values()):
@@ -425,6 +427,23 @@ def _certification_level(reference_checks: dict[str, dict[str, Any]], stress_tes
     return "internal_reference_checked"
 
 
+def _benchmark_checks_pass(
+    reference_checks: dict[str, dict[str, Any]],
+    stress_tests: dict[str, dict[str, Any]],
+) -> bool:
+    """Проверяет только реально исполняемые benchmark-gates, а не задокументированные gaps."""
+    executable_statuses = {"ok", "passed", "detected", "checked"}
+    non_blocking_statuses = {"missing", "known_gap", "documented_gap", "not_applicable"}
+    for checks in (reference_checks, stress_tests):
+        for check in checks.values():
+            status = check.get("status")
+            if check.get("passed") is False:
+                return False
+            if status and status not in executable_statuses and status not in non_blocking_statuses:
+                return False
+    return True
+
+
 def _attach_benchmark_layers(method: str, result: dict[str, Any]) -> dict[str, Any]:
     reference_checks = _reference_checks_for(method, result)
     stress_tests = _assumption_stress_tests_for(method)
@@ -432,6 +451,21 @@ def _attach_benchmark_layers(method: str, result: dict[str, Any]) -> dict[str, A
     enriched["reference_checks"] = reference_checks
     enriched["assumption_stress_tests"] = stress_tests
     enriched["certification_level"] = _certification_level(reference_checks, stress_tests)
+    enriched["smoke_decision"] = result.get("decision", "failed")
+    enriched["reference_decision"] = (
+        "passed" if _benchmark_checks_pass(reference_checks, {}) else "failed"
+    )
+    enriched["calibration_decision"] = (
+        "mvp_regression_gate_passed"
+        if result.get("decision") == "passed"
+        else "mvp_regression_gate_failed"
+    )
+    enriched["statistically_certified"] = False
+    if not _benchmark_checks_pass(reference_checks, stress_tests):
+        enriched["decision"] = "failed"
+        enriched["benchmark_decision"] = "failed"
+    else:
+        enriched["benchmark_decision"] = "passed"
     return enriched
 
 
@@ -1299,8 +1333,10 @@ def _check_html_ux_contract(report: dict[str, Any]) -> list[dict[str, Any]]:
                     ("estimate" in row or "coef" in row or "mean" in row)
                     and "ci_low" in row
                     and "ci_high" in row
+                    and row.get("ci_low") is not None
+                    and row.get("ci_high") is not None
                 )
-                or ("coef" in row and "std_error" in row)
+                or ("coef" in row and "std_error" in row and row.get("std_error") is not None)
             )
             for row in pipeline.get("result_table") or []
         )
@@ -1639,15 +1675,15 @@ def run_validation_harness(
         for index, method in enumerate(selected)
     }
     return {
-        "contract_version": "1.0",
+        "contract_version": "1.1",
         "seed": seed,
         "replications": replications,
         "methods": results,
         "decision": "passed" if all(item["decision"] == "passed" for item in results.values()) else "failed",
         "interpretation": (
-            "Стенд проверяет частотные свойства реализованных оценивателей и известные "
-            "защитные остановки на синтетических данных. Он не доказывает корректность "
-            "конкретного рабочего исследования."
+            "Стенд выполняет smoke-, reference- и широкие MVP regression-gates на "
+            "синтетических данных. Статус passed не является статистической сертификацией "
+            "калибровки и не доказывает корректность конкретного рабочего исследования."
         ),
     }
 

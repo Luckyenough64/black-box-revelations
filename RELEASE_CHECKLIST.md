@@ -19,6 +19,7 @@ This checklist defines what "near-release" means for the current MVP.
 ## Privacy and security
 
 - No raw rows are sent to LLM providers.
+- Default LLM payloads do not contain raw categorical or text cell values.
 - Secrets are never printed, saved to reports or stored in artifacts.
 - HTML rendering escapes user-controlled values.
 - Generated reports are treated as sensitive local artifacts.
@@ -41,6 +42,7 @@ This checklist defines what "near-release" means for the current MVP.
 - `MANIFEST.in` excludes local lab artifacts such as `outputs/`, `work/` and agent workspace files.
 - `.gitignore` excludes generated reports, notebooks, private data and local environment files.
 - `pyproject.toml` includes every runtime module used by the flat-module distribution.
+- A wheel is installed outside the checkout; import, CLI and all four local Web UI documentation routes work.
 - `openai` stays optional under the `llm` extra.
 - Optional statistical backends stay documented and covered by fallback tests.
 - GitHub issue and PR templates exist and remind contributors not to publish private datasets, tokens or internal gateway URLs.
@@ -63,3 +65,4 @@ This checklist defines what "near-release" means for the current MVP.
 - `INDEPENDENT_REVIEW_PASS.md` records the latest independent review verdict and residual risks.
 - `docs/releases/v0.2.0.md` summarizes the current pre-release status, validation commands and known limits.
 - `docs/releases/v0.2.1.md` records the progress-log, LLM preflight and question-trace reliability fix.
+- `docs/releases/v0.2.2.md` records post-review hardening for LLM privacy, method publication safety and release gates.

@@ -107,6 +107,11 @@ def _build_did_pipeline(
     event_study = _did_event_study_diagnostic(work, entity, time_col, outcome, first_treated)
     placebo = _did_placebo_diagnostic(work, time_col, outcome, global_start)
     cluster_uncertainty = _did_cluster_uncertainty(work, entity, outcome)
+    published_estimate = (
+        float(cluster_uncertainty["estimate"])
+        if cluster_uncertainty.get("calculated")
+        else did_estimate
+    )
     calculation_stopped = adoption["reversals"] > 0
 
     rows = [
@@ -118,7 +123,19 @@ def _build_did_pipeline(
         }
         for group, period in required
     ]
-    rows.append({"group": "DiD", "period": "estimate", "n": int(len(work)), "mean": _round_float(did_estimate)})
+    rows.append({"group": "DiD", "period": "row_weighted_estimate", "n": int(len(work)), "mean": _round_float(did_estimate)})
+    if cluster_uncertainty.get("calculated"):
+        rows.append(
+            {
+                "group": "DiD",
+                "period": "unit_level_estimate",
+                "n": int(cluster_uncertainty["clusters"]),
+                "mean": _round_float(published_estimate),
+                "ci_low": cluster_uncertainty.get("ci_low"),
+                "ci_high": cluster_uncertainty.get("ci_high"),
+                "p_value": cluster_uncertainty.get("p_value"),
+            }
+        )
 
     return {
         "id": "did",
@@ -136,7 +153,13 @@ def _build_did_pipeline(
         "sample_size": int(len(work)),
         "metrics": {
             "event_date": str(global_start.date()),
-            "did_estimate": _round_float(did_estimate),
+            "did_estimate": _round_float(published_estimate),
+            "row_weighted_did_estimate": _round_float(did_estimate),
+            "published_estimand": (
+                "unit_level_change_difference"
+                if cluster_uncertainty.get("calculated")
+                else "row_weighted_cell_difference"
+            ),
             "pre_gap": _round_float(pre_gap),
             "adoption": adoption,
             "pretrend": pretrend,
@@ -153,7 +176,7 @@ def _build_did_pipeline(
         "chart": [
             {"label": "treated delta", "value": treated_delta},
             {"label": "control delta", "value": control_delta},
-            {"label": "DiD", "value": did_estimate},
+            {"label": "DiD", "value": published_estimate},
         ],
         "code": "\n".join(
             [
@@ -169,6 +192,7 @@ def _build_did_pipeline(
             "DiD сравнивает изменение treated-группы с изменением контрольной группы.",
             "Оценка имеет смысл только если до события группы двигались примерно параллельно.",
             "Дата события здесь выбрана автоматически как первая дата появления воздействия.",
+            "Если есть интервал, он относится к изменению на уровне объектов, а не к строковой разнице средних.",
             "Event-study показывает описательную динамику относительно момента подключения.",
         ],
         "cautions": [

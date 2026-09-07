@@ -162,6 +162,19 @@ def _build_iv_pipeline(
         )
     effect = second["coefficient_map"]["предсказанное воздействие"]
     metrics["second_stage"] = effect
+    public_effect = {
+        "coef": effect.get("coef"),
+        "std_error": None,
+        "ci_low": None,
+        "ci_high": None,
+        "p_value": None,
+        "interpretable": True,
+        "uncertainty_interpretable": False,
+        "note": (
+            "Точечная 2SLS-оценка рассчитана, но p-value и доверительный интервал не публикуются: "
+            "MVP не строит корректную IV-ковариационную матрицу."
+        ),
+    }
     return {
         "id": "iv-2sls",
         "title": "Исследование: инструментальные переменные, компактный 2SLS",
@@ -176,12 +189,17 @@ def _build_iv_pipeline(
         "question": question,
         "sample_size": len(work),
         "metrics": metrics,
-        "result_table": [{"metric": "LATE, 2SLS", **effect}],
-        "uncertainty": {"available": True, "method": second["covariance_type"], "confidence_level": 0.95},
+        "result_table": [{"metric": "LATE, 2SLS", **public_effect}],
+        "uncertainty": {
+            "available": False,
+            "method": "не публикуется в MVP: нужна корректная IV-инференция",
+            "confidence_level": 0.95,
+        },
         "chart": [{"label": "F первого этапа", "value": _round_float(first_f)}, {"label": "|LATE|", "value": abs(float(effect["coef"]))}],
         "code": "# 2SLS: сначала объясните воздействие инструментом, затем объясните цель предсказанным воздействием.",
         "how_to_read": ["Сначала проверьте силу первого этапа; затем читайте оценку как LATE, а не как ATE для всех."],
         "cautions": [
+            "Текущий MVP публикует точечную IV-оценку без p-value и доверительного интервала.",
             "Сильный первый этап не доказывает ограничение исключения.",
             "F=10 — только минимальный исторический ориентир; по современным стандартам такой инструмент следует считать слабым или требующим осторожной инференции.",
             "Инструмент и предпосылки должны быть обоснованы предметно.",
