@@ -47,3 +47,10 @@ def test_causal_design_rd_window_estimates_known_jump():
 
     assert result is not None
     assert abs(float(result["effect"]["coef"]) - 1.25) < 1e-8
+
+
+def test_simplex_projection_is_nonnegative_and_sums_to_one():
+    projected = causal_designs._project_to_simplex(np.array([1.7, -0.4, 0.2]))
+
+    assert np.all(projected >= 0)
+    assert abs(float(projected.sum()) - 1.0) < 1e-12

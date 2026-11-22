@@ -70,9 +70,26 @@ def _build_did_pipeline(
 
     treated_values = sorted(_safe_unique_values(work[treatment], dropna=True), key=lambda item: str(item))
     treated_value = treated_values[-1]
-    work["_treated"] = (work[treatment] == treated_value).astype(int)
-    first_treated = work.loc[work["_treated"] == 1].groupby(entity)[time_col].min()
-    treated_entities = set(first_treated.index)
+    raw_treatment = (work[treatment] == treated_value).astype(int)
+    explicit_intervention = (profile.get("context_hints") or {}).get("intervention")
+    intervention_date = _did_intervention_date(df, explicit_intervention, time_col)
+    entity_treatment_variation = raw_treatment.groupby(work[entity]).nunique(dropna=True)
+    static_group = bool((entity_treatment_variation <= 1).all())
+    if static_group and intervention_date is not None:
+        treated_entities = set(work.loc[raw_treatment == 1, entity])
+        first_treated = pd.Series(
+            {entity_value: intervention_date for entity_value in treated_entities},
+            dtype="datetime64[ns]",
+        )
+        work["_treated"] = (
+            work[entity].isin(treated_entities) & (work[time_col] >= intervention_date)
+        ).astype(int)
+        treatment_encoding = "static_group_with_explicit_intervention"
+    else:
+        work["_treated"] = raw_treatment
+        first_treated = work.loc[work["_treated"] == 1].groupby(entity)[time_col].min()
+        treated_entities = set(first_treated.index)
+        treatment_encoding = "time_varying_adoption"
     if not treated_entities:
         return _stopped_did_pipeline(
             outcome,
@@ -82,7 +99,7 @@ def _build_did_pipeline(
             "нет объектов с воздействием",
         )
 
-    global_start = first_treated.min()
+    global_start = pd.Timestamp(intervention_date or first_treated.min())
     work["_group"] = np.where(work[entity].isin(treated_entities), "treated", "control")
     work["_post"] = np.where(work[time_col] >= global_start, "post", "pre")
     adoption = _did_adoption_audit(work, entity, time_col, "_treated")
@@ -104,8 +121,13 @@ def _build_did_pipeline(
     did_estimate = treated_delta - control_delta
     pre_gap = float(lookup[("treated", "pre")]["mean"] - lookup[("control", "pre")]["mean"])
     pretrend = _did_pretrend_diagnostic(work, time_col, outcome, global_start)
-    event_study = _did_event_study_diagnostic(work, entity, time_col, outcome, first_treated)
-    placebo = _did_placebo_diagnostic(work, time_col, outcome, global_start)
+    reference_scale = _did_reference_scale(work, time_col, outcome, global_start)
+    event_study = _did_event_study_diagnostic(
+        work, entity, time_col, outcome, first_treated, reference_scale=reference_scale
+    )
+    placebo = _did_placebo_diagnostic(
+        work, time_col, outcome, global_start, reference_scale=reference_scale
+    )
     cluster_uncertainty = _did_cluster_uncertainty(work, entity, outcome)
     published_estimate = (
         float(cluster_uncertainty["estimate"])
@@ -113,6 +135,7 @@ def _build_did_pipeline(
         else did_estimate
     )
     calculation_stopped = adoption["reversals"] > 0
+    diagnostic_only = bool(adoption["staggered"])
 
     rows = [
         {
@@ -123,8 +146,8 @@ def _build_did_pipeline(
         }
         for group, period in required
     ]
-    rows.append({"group": "DiD", "period": "row_weighted_estimate", "n": int(len(work)), "mean": _round_float(did_estimate)})
-    if cluster_uncertainty.get("calculated"):
+    rows.append({"group": "DiD", "period": "row_weighted_diagnostic", "n": int(len(work)), "mean": _round_float(did_estimate)})
+    if cluster_uncertainty.get("calculated") and not diagnostic_only:
         rows.append(
             {
                 "group": "DiD",
@@ -143,6 +166,7 @@ def _build_did_pipeline(
         "method": "Difference in Differences",
         "status": "stopped" if calculation_stopped else "ready",
         "calculation_scope": "diagnostic_staggered_did" if adoption["staggered"] else "simple_did_with_diagnostics",
+        "effect_estimated": not calculation_stopped and not diagnostic_only,
         "score": _score_did_pipeline(work, treated_entities, pre_gap),
         "score_reasons": [
             "Найдены объект, время, группа воздействия и числовая целевая метрика.",
@@ -153,6 +177,7 @@ def _build_did_pipeline(
         "sample_size": int(len(work)),
         "metrics": {
             "event_date": str(global_start.date()),
+            "treatment_encoding": treatment_encoding,
             "did_estimate": _round_float(published_estimate),
             "row_weighted_did_estimate": _round_float(did_estimate),
             "published_estimand": (
@@ -168,8 +193,12 @@ def _build_did_pipeline(
             "cluster_uncertainty": cluster_uncertainty,
         },
         "uncertainty": {
-            "available": bool(cluster_uncertainty["calculated"]),
-            "method": "Интервал по изменениям на уровне объектов",
+            "available": bool(cluster_uncertainty["calculated"] and not diagnostic_only),
+            "method": (
+                "не публикуется для staggered adoption без когортного оценивателя"
+                if diagnostic_only
+                else "Интервал по изменениям на уровне объектов"
+            ),
             "confidence_level": 0.95,
         },
         "result_table": rows,
@@ -183,9 +212,12 @@ def _build_did_pipeline(
                 f"work = df[[{entity!r}, {time_col!r}, {treatment!r}, {outcome!r}]].dropna().copy()",
                 f"work[{time_col!r}] = pd.to_datetime(work[{time_col!r}])",
                 f"event_date = pd.Timestamp({str(global_start.date())!r})",
-                f"work['_group'] = np.where(work[{treatment!r}] == {treated_value!r}, 'treated', 'control')",
+                f"treated_entities = set(work.loc[work[{treatment!r}] == {treated_value!r}, {entity!r}])",
+                f"work['_group'] = np.where(work[{entity!r}].isin(treated_entities), 'treated', 'control')",
                 f"work['_post'] = np.where(work[{time_col!r}] >= event_date, 'post', 'pre')",
-                f"work.groupby(['_group', '_post'])[{outcome!r}].agg(['count', 'mean'])",
+                f"unit_changes = work.groupby([{entity!r}, '_group', '_post'])[{outcome!r}].mean().unstack('_post').dropna()",
+                "unit_changes['_delta'] = unit_changes['post'] - unit_changes['pre']",
+                "unit_level_change_difference = unit_changes.groupby('_group')['_delta'].mean().diff().iloc[-1]",
             ]
         ),
         "how_to_read": [
@@ -211,6 +243,36 @@ def _build_did_pipeline(
             ),
         ],
     }
+
+
+def _did_intervention_date(
+    df: pd.DataFrame,
+    intervention: str | None,
+    time_col: str,
+) -> pd.Timestamp | None:
+    """Извлекает явно указанную дату или начало бинарного intervention-флага."""
+    if not intervention or intervention not in df.columns:
+        return None
+    values = df[intervention]
+    if pd.api.types.is_datetime64_any_dtype(values):
+        parsed = pd.to_datetime(values, errors="coerce").dropna()
+        return None if parsed.empty else pd.Timestamp(parsed.min())
+    numeric = pd.to_numeric(values, errors="coerce")
+    times = pd.to_datetime(df[time_col], errors="coerce")
+    active_times = times[numeric.fillna(0) > 0].dropna()
+    return None if active_times.empty else pd.Timestamp(active_times.min())
+
+
+def _did_reference_scale(
+    work: pd.DataFrame,
+    time_col: str,
+    outcome: str,
+    event_date: pd.Timestamp,
+) -> float:
+    """Возвращает масштаб outcome до вмешательства для инвариантных диагностик."""
+    pre = pd.to_numeric(work.loc[work[time_col] < event_date, outcome], errors="coerce").dropna()
+    scale = float(pre.std(ddof=1)) if len(pre) > 1 else 0.0
+    return scale if np.isfinite(scale) and scale > 0 else 1.0
 
 
 def _stopped_did_pipeline(
@@ -328,6 +390,8 @@ def _did_event_study_diagnostic(
     time_col: str,
     outcome: str,
     first_treated: pd.Series,
+    *,
+    reference_scale: float = 1.0,
 ) -> dict[str, Any]:
     """Строит описательную event-study динамику относительно первого воздействия."""
     dates = sorted(_safe_unique_values(work[time_col], dropna=True))
@@ -338,25 +402,26 @@ def _did_event_study_diagnostic(
         .mean()
         .to_dict()
     )
-    rows = []
-    for entity_value, adoption_date in first_treated.items():
-        adoption_index = date_index.get(pd.Timestamp(adoption_date))
-        if adoption_index is None:
-            continue
-        values = work.loc[work[entity] == entity_value, [time_col, outcome]]
-        for _, row in values.iterrows():
-            control_mean = control_means.get(row[time_col])
-            if control_mean is None:
-                continue
-            rows.append(
-                {
-                    "relative_period": int(date_index[pd.Timestamp(row[time_col])] - adoption_index),
-                    "gap": float(row[outcome]) - float(control_mean),
-                }
-            )
-    if not rows:
+    adoption = first_treated.rename("_adoption_date").rename_axis(entity).reset_index()
+    treated_rows = work.loc[work[entity].isin(first_treated.index), [entity, time_col, outcome]].merge(
+        adoption, on=entity, how="inner", validate="many_to_one"
+    )
+    treated_rows["_control_mean"] = treated_rows[time_col].map(control_means)
+    treated_rows["_date_index"] = treated_rows[time_col].map(date_index)
+    treated_rows["_adoption_index"] = treated_rows["_adoption_date"].map(
+        lambda value: date_index.get(pd.Timestamp(value))
+    )
+    treated_rows = treated_rows.dropna(subset=["_control_mean", "_date_index", "_adoption_index"])
+    if treated_rows.empty:
         return {"calculated": False, "decision": "insufficient", "rows": []}
-    frame = pd.DataFrame(rows)
+    frame = pd.DataFrame(
+        {
+            "relative_period": (
+                treated_rows["_date_index"].astype(int) - treated_rows["_adoption_index"].astype(int)
+            ),
+            "gap": treated_rows[outcome].astype(float) - treated_rows["_control_mean"].astype(float),
+        }
+    )
     reference = frame.loc[frame["relative_period"] == -1, "gap"]
     reference_gap = float(reference.mean()) if not reference.empty else 0.0
     aggregated = (
@@ -378,12 +443,16 @@ def _did_event_study_diagnostic(
         for item in result_rows
         if item["relative_period"] < -1
     ]
+    max_abs_pre_effect = max(pre_effects, default=0.0)
+    standardized_pre_effect = max_abs_pre_effect / max(reference_scale, 1e-12)
     return {
         "calculated": True,
         "reference_period": -1,
         "rows": result_rows,
-        "max_abs_pre_effect": _round_float(max(pre_effects, default=0.0)),
-        "decision": "ok" if max(pre_effects, default=0.0) < 1 else "warning",
+        "max_abs_pre_effect": _round_float(max_abs_pre_effect),
+        "reference_scale": _round_float(reference_scale),
+        "max_abs_pre_effect_standardized": _round_float(standardized_pre_effect),
+        "decision": "ok" if standardized_pre_effect < 0.25 else "warning",
     }
 
 
@@ -392,6 +461,8 @@ def _did_placebo_diagnostic(
     time_col: str,
     outcome: str,
     event_date: pd.Timestamp,
+    *,
+    reference_scale: float = 1.0,
 ) -> dict[str, Any]:
     """Считает placebo-DiD на искусственной дате внутри pre-периода."""
     pre_dates = sorted(_safe_unique_values(work.loc[work[time_col] < event_date, time_col], dropna=True))
@@ -405,11 +476,14 @@ def _did_placebo_diagnostic(
     if any(key not in means for key in required):
         return {"calculated": False, "decision": "insufficient", "reason": "Не хватает placebo-ячеек."}
     estimate = float((means[("treated", "post")] - means[("treated", "pre")]) - (means[("control", "post")] - means[("control", "pre")]))
+    standardized_estimate = abs(estimate) / max(reference_scale, 1e-12)
     return {
         "calculated": True,
         "placebo_date": str(cutoff.date()),
         "estimate": _round_float(estimate),
-        "decision": "ok" if abs(estimate) < 1 else "warning",
+        "reference_scale": _round_float(reference_scale),
+        "standardized_estimate": _round_float(standardized_estimate),
+        "decision": "ok" if standardized_estimate < 0.25 else "warning",
     }
 
 
@@ -419,6 +493,7 @@ def _did_cluster_uncertainty(
     outcome: str,
 ) -> dict[str, Any]:
     """Оценивает интервал по изменениям, агрегированным на уровне объектов."""
+    total_entities = _safe_nunique(work[entity], dropna=True)
     changes = (
         work.groupby([entity, "_group", "_post"], observed=True)[outcome]
         .mean()
@@ -426,18 +501,34 @@ def _did_cluster_uncertainty(
         .dropna(subset=["pre", "post"])
     )
     if len(changes) < 10:
-        return {"calculated": False, "decision": "insufficient", "clusters": int(len(changes))}
+        return {
+            "calculated": False,
+            "decision": "insufficient",
+            "clusters": int(len(changes)),
+            "eligible_entities": int(total_entities),
+            "dropped_incomplete_entities": int(total_entities - len(changes)),
+        }
     changes["_delta"] = changes["post"] - changes["pre"]
     treated = changes.loc[changes.index.get_level_values("_group") == "treated", "_delta"]
     control = changes.loc[changes.index.get_level_values("_group") == "control", "_delta"]
-    if len(treated) < 3 or len(control) < 3:
-        return {"calculated": False, "decision": "insufficient", "clusters": int(len(changes))}
+    if len(treated) < 10 or len(control) < 10:
+        return {
+            "calculated": False,
+            "decision": "insufficient",
+            "clusters": int(len(changes)),
+            "treated_clusters": int(len(treated)),
+            "control_clusters": int(len(control)),
+            "eligible_entities": int(total_entities),
+            "dropped_incomplete_entities": int(total_entities - len(changes)),
+        }
     comparison = _two_group_difference(control, treated)
     return {
         "calculated": True,
         "clusters": int(len(changes)),
         "treated_clusters": int(len(treated)),
         "control_clusters": int(len(control)),
+        "eligible_entities": int(total_entities),
+        "dropped_incomplete_entities": int(total_entities - len(changes)),
         "estimate": _round_float(comparison["difference"]),
         "ci_low": _round_float(comparison["ci_low"]),
         "ci_high": _round_float(comparison["ci_high"]),

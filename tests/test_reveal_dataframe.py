@@ -3271,7 +3271,8 @@ def test_iv_pipeline_estimates_2sls_and_reports_first_stage_strength():
     report = reveal_dataframe(SCENARIOS["ideal_iv"]())
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "iv-2sls")
 
-    assert pipeline["calculation_status"] == "ready"
+    assert pipeline["calculation_status"] == "draft"
+    assert pipeline["metrics"]["instrument_source"] == "name_heuristic"
     assert pipeline["metrics"]["first_stage"]["f_statistic"] >= 10
     assert pipeline["result_table"][0]["coef"] is not None
     assert pipeline["result_table"][0]["ci_low"] is None
@@ -3338,6 +3339,202 @@ def test_synthetic_control_requires_good_prefit_and_estimates_post_gap():
     assert pipeline["metrics"]["weights"]
 
 
+def test_did_event_study_and_placebo_decisions_are_scale_invariant():
+    base = SCENARIOS["ideal_did"]().copy()
+    first_treated_date = base.loc[base["feature_flag"] == 1, "day"].min()
+    treated_entities = set(base.loc[base["feature_flag"] == 1, "unit_id"])
+    date_rank = {date: index for index, date in enumerate(sorted(base["day"].unique()))}
+    pretreated = base["unit_id"].isin(treated_entities) & (base["day"] < first_treated_date)
+    base.loc[pretreated, "target_metric"] += base.loc[pretreated, "day"].map(date_rank) * 0.15
+
+    decisions = []
+    for scale in (0.001, 1.0, 1000.0):
+        frame = base.copy()
+        frame["target_metric"] *= scale
+        pipeline = next(
+            item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "did"
+        )
+        decisions.append(
+            (
+                pipeline["metrics"]["event_study"]["decision"],
+                pipeline["metrics"]["placebo"]["decision"],
+            )
+        )
+
+    assert len(set(decisions)) == 1
+
+
+def test_did_supports_static_group_with_explicit_intervention_date():
+    rows = []
+    intervention_date = pd.Timestamp("2026-01-06")
+    for unit in range(30):
+        treated = int(unit < 15)
+        for day in pd.date_range("2026-01-01", periods=10, freq="D"):
+            rows.append(
+                {
+                    "unit_id": unit,
+                    "day": day,
+                    "treated_group": treated,
+                    "intervention_date": intervention_date,
+                    "outcome": 10 + unit * 0.01 + day.day * 0.1 + treated * int(day >= intervention_date) * 2,
+                }
+            )
+
+    report = reveal_dataframe(
+        pd.DataFrame(rows),
+        research_context={
+            "outcome": "outcome",
+            "treatment": "treated_group",
+            "time": "day",
+            "entity": "unit_id",
+            "intervention": "intervention_date",
+        },
+    )
+    pipeline = next(item for item in report["research_pipelines"] if item["method"] == "Difference in Differences")
+
+    assert pipeline["calculation_status"] == "ready"
+    assert pipeline["metrics"]["event_date"] == "2026-01-06"
+    assert pipeline["metrics"]["treatment_encoding"] == "static_group_with_explicit_intervention"
+
+
+def test_did_snippet_matches_entity_grouping_and_published_estimand():
+    pipeline = next(
+        item
+        for item in reveal_dataframe(SCENARIOS["ideal_did"]())["research_pipelines"]
+        if item["id"] == "did"
+    )
+
+    assert "treated_entities" in pipeline["code"]
+    assert "groupby" in pipeline["code"]
+    assert "unit_level_change_difference" in pipeline["code"]
+
+
+def test_staggered_did_hides_simple_effect_and_uncertainty():
+    pipeline = next(
+        item
+        for item in reveal_dataframe(SCENARIOS["ideal_staggered_did"]())["research_pipelines"]
+        if item["id"] == "did"
+    )
+
+    assert pipeline["calculation_scope"] == "diagnostic_staggered_did"
+    assert pipeline["effect_estimated"] is False
+    assert pipeline["uncertainty"]["available"] is False
+    assert all(row.get("ci_low") is None and row.get("p_value") is None for row in pipeline["result_table"])
+
+
+def test_did_reports_entities_dropped_from_unit_level_estimand():
+    frame = SCENARIOS["ideal_did"]().copy()
+    first_day = frame["day"].min()
+    frame = frame[~((frame["unit_id"] == "u0") & (frame["day"] == first_day))]
+    pipeline = next(
+        item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "did"
+    )
+
+    audit = pipeline["metrics"]["cluster_uncertainty"]
+    assert "eligible_entities" in audit
+    assert "dropped_incomplete_entities" in audit
+
+
+def test_synthetic_control_accepts_binary_intervention_flag():
+    frame = SCENARIOS["ideal_synthetic_control"]().copy()
+    cutoff = pd.to_datetime(frame["rollout_date"], errors="coerce").dropna().min()
+    treated_entity = frame.loc[frame["rollout_date"].notna(), "store_id"].iloc[0]
+    frame["rollout_flag"] = (
+        (frame["store_id"] == treated_entity) & (pd.to_datetime(frame["day"]) >= cutoff)
+    ).astype(int)
+    frame = frame.drop(columns="rollout_date")
+
+    report = reveal_dataframe(
+        frame,
+        research_context={
+            "outcome": "target_metric",
+            "time": "day",
+            "entity": "store_id",
+            "intervention": "rollout_flag",
+        },
+    )
+    pipeline = next(item for item in report["research_pipelines"] if item["method"] == "Synthetic Control")
+
+    assert pipeline["calculation_status"] == "ready"
+    assert pipeline["metrics"]["treated_entity"] == treated_entity
+
+
+def test_synthetic_control_uses_placebo_in_space_without_iid_interval():
+    pipeline = next(
+        item
+        for item in reveal_dataframe(SCENARIOS["ideal_synthetic_control"]())["research_pipelines"]
+        if item["id"] == "synthetic-control"
+    )
+
+    assert pipeline["metrics"]["placebo_in_space"]["calculated"] is True
+    assert pipeline["result_table"][0]["ci_low"] is None
+    assert pipeline["result_table"][0]["ci_high"] is None
+    assert pipeline["result_table"][0]["p_value"] == pipeline["metrics"]["placebo_in_space"]["p_value"]
+    assert pipeline["uncertainty"]["method"] == "placebo-in-space по отношению post/pre RMSPE"
+
+
+def test_its_uses_stable_terms_real_time_and_hac_uncertainty():
+    pipeline = next(
+        item
+        for item in reveal_dataframe(SCENARIOS["ideal_time_series"]())["research_pipelines"]
+        if item["id"] == "its-segmented"
+    )
+
+    assert {row["term"] for row in pipeline["result_table"]} == {"level_change", "trend_change"}
+    assert pipeline["metrics"]["time_axis"]["kind"] == "elapsed_time"
+    assert pipeline["uncertainty"]["method"].startswith("Newey-West HAC")
+
+
+def test_its_hides_inference_when_residual_autocorrelation_is_high():
+    report = reveal_dataframe(SCENARIOS["ideal_synthetic_control"]())
+    pipeline = next(item for item in report["research_pipelines"] if item["id"] == "its-segmented")
+
+    assert pipeline["metrics"]["diagnostics"]["decision"] == "warning"
+    assert pipeline["uncertainty"]["available"] is False
+    assert all(row.get("ci_low") is None and row.get("p_value") is None for row in pipeline["result_table"])
+
+
+def test_iv_records_candidate_provenance_and_requires_explicit_context_for_ready_calculation():
+    inferred = next(
+        item
+        for item in reveal_dataframe(SCENARIOS["ideal_iv"]())["research_pipelines"]
+        if item["id"] == "iv-2sls"
+    )
+    explicit = next(
+        item
+        for item in reveal_dataframe(
+            SCENARIOS["ideal_iv"](),
+            research_context={
+                "outcome": "target_metric",
+                "treatment": "feature_flag",
+                "instrument": "assignment_lottery",
+            },
+        )["research_pipelines"]
+        if item["id"] == "iv-2sls"
+    )
+
+    assert inferred["metrics"]["instrument_source"] == "name_heuristic"
+    assert inferred["calculation_status"] == "draft"
+    assert inferred["result_table"][0]["ci_low"] is None
+    assert explicit["metrics"]["instrument_source"] == "research_context"
+    assert explicit["calculation_status"] == "ready"
+    assert explicit["result_table"][0]["ci_low"] is not None
+    assert explicit["result_table"][0]["p_value"] is not None
+    assert explicit["uncertainty"]["method"].startswith("2SLS HC0 sandwich")
+
+
+def test_rd_reports_density_balance_near_cutoff():
+    pipeline = next(
+        item
+        for item in reveal_dataframe(SCENARIOS["ideal_rd"]())["research_pipelines"]
+        if item["id"] == "rd-local-linear"
+    )
+
+    density = pipeline["metrics"]["diagnostics"]["density_balance"]
+    assert 0 <= density["p_value"] <= 1
+    assert density["decision"] in {"ok", "warning"}
+
+
 def test_dr_and_dml_pipelines_calculate_effects_but_remain_causal_candidates():
     report = reveal_dataframe(SCENARIOS["ideal_dml_dr"]())
     pipelines = {item["id"]: item for item in report["research_pipelines"]}
@@ -3400,11 +3597,11 @@ def test_every_stopped_pipeline_hides_inferential_results_under_one_contract():
     )
 
 
-def test_causal_draft_publishes_estimate_only_with_restricted_interpretation():
+def test_heuristic_iv_draft_publishes_estimate_only_with_restricted_interpretation():
     report = reveal_dataframe(SCENARIOS["ideal_iv"]())
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "iv-2sls")
 
-    assert pipeline["calculation_status"] == "ready"
+    assert pipeline["calculation_status"] == "draft"
     assert pipeline["safety_decision"] == "draft"
     assert pipeline["result_publication"]["status"] == "restricted"
     assert pipeline["result_interpretable"] is True

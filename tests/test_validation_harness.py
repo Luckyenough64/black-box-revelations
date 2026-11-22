@@ -205,7 +205,8 @@ def test_validation_harness_exposes_reference_and_stress_layers():
     assert iv["assumption_stress_tests"]["exclusion_violation"]["passed"]
 
     synthetic = report["methods"]["Synthetic Control"]
-    assert synthetic["reference_checks"]["placebo_inference"]["status"] == "missing"
+    assert synthetic["reference_checks"]["placebo_inference"]["status"] == "passed"
+    assert synthetic["reference_checks"]["placebo_inference"]["placebo_in_space"] is True
     assert synthetic["certification_level"] == "adversarial_checked"
 
 

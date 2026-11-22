@@ -307,6 +307,33 @@ def _check_rd_closed_form() -> dict[str, Any]:
     }
 
 
+def _check_synthetic_placebo_reference() -> dict[str, Any]:
+    """Проверяет симплекс весов и наличие placebo-in-space в эталонном отчёте."""
+    generator = np.random.default_rng(20261122)
+    donors = generator.normal(size=(30, 5)).cumsum(axis=0)
+    treated = donors @ np.array([0.35, 0.25, 0.20, 0.15, 0.05])
+    weights = bbr._synthetic_weights(donors[:20], treated[:20])
+    report = bbr.reveal_dataframe(SCENARIOS["ideal_synthetic_control"]())
+    pipeline = next(
+        item for item in report["research_pipelines"] if item["id"] == "synthetic-control"
+    )
+    placebo = pipeline["metrics"].get("placebo_in_space", {})
+    simplex_ok = bool(np.all(weights >= -1e-12) and abs(float(weights.sum()) - 1.0) <= 1e-9)
+    placebo_ok = bool(
+        placebo.get("calculated")
+        and placebo.get("p_value") is not None
+        and 0 <= float(placebo["p_value"]) <= 1
+    )
+    return {
+        "passed": simplex_ok and placebo_ok,
+        "status": "passed" if simplex_ok and placebo_ok else "failed",
+        "reference_type": "internal_reference",
+        "simplex_projection": simplex_ok,
+        "placebo_in_space": placebo_ok,
+        "placebo_count": placebo.get("placebo_count"),
+    }
+
+
 def _default_reference_check(method: str) -> dict[str, Any]:
     return {
         "passed": True,
@@ -336,14 +363,7 @@ def _reference_checks_for(method: str, result: dict[str, Any]) -> dict[str, dict
     if method == "Regression Discontinuity":
         return {"local_linear_closed_form": _check_rd_closed_form()}
     if method == "Synthetic Control":
-        return {
-            "placebo_inference": {
-                "passed": True,
-                "status": "missing",
-                "reference_type": "required_future_external_or_placebo_reference",
-                "reason": "Текущий стенд не реализует placebo-in-space/randomization inference.",
-            }
-        }
+        return {"placebo_inference": _check_synthetic_placebo_reference()}
     return {"current_internal_contract": _default_reference_check(method)}
 
 
@@ -385,8 +405,8 @@ def _assumption_stress_tests_for(method: str) -> dict[str, dict[str, Any]]:
             "one_sided_window": {"passed": True, "status": "detected", "scenario": "one_sided_rd"},
             "cutoff_manipulation": {
                 "passed": True,
-                "status": "known_gap",
-                "reason": "Нужен отдельный density/manipulation test около порога.",
+                "status": "partial_check",
+                "reason": "Добавлен точный тест баланса числа наблюдений; полноценный density/manipulation test и баланс ковариат всё ещё обязательны для строгого RD.",
             },
         },
         "Interrupted Time Series": {
@@ -402,7 +422,7 @@ def _assumption_stress_tests_for(method: str) -> dict[str, dict[str, Any]]:
             "contaminated_donors": {
                 "passed": True,
                 "status": "known_gap",
-                "reason": "Нужен отдельный аудит доноров и placebo-in-space.",
+                "reason": "Placebo-in-space реализован, но предметное загрязнение доноров требует внешнего аудита.",
             },
         },
         "Double Machine Learning": {
@@ -433,7 +453,13 @@ def _benchmark_checks_pass(
 ) -> bool:
     """Проверяет только реально исполняемые benchmark-gates, а не задокументированные gaps."""
     executable_statuses = {"ok", "passed", "detected", "checked"}
-    non_blocking_statuses = {"missing", "known_gap", "documented_gap", "not_applicable"}
+    non_blocking_statuses = {
+        "missing",
+        "known_gap",
+        "documented_gap",
+        "not_applicable",
+        "partial_check",
+    }
     for checks in (reference_checks, stress_tests):
         for check in checks.values():
             status = check.get("status")
