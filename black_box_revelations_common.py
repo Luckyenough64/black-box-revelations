@@ -1,7 +1,7 @@
-"""????? ????????? ? routing helpers Black Box Revelations.
+"""Общие численные и маршрутные помощники Black Box Revelations.
 
-????? ????? ????????? ???????, ???????? ?????????? ????????? ????????????????
-????????. ?????? ?? ?????? ????????????? ???????? `black_box_revelations.py`.
+Здесь собраны небольшие функции, пороги и проверки, которые используют разные
+пайплайны. Модуль не должен импортировать основной файл оркестрации.
 """
 
 from __future__ import annotations
@@ -28,6 +28,79 @@ def _column_semantic_text(card: Mapping[str, Any]) -> str:
 
 FORMULA_LIKE_CORRELATION_THRESHOLD = 0.995
 MAX_INFERENCE_ROWS = 100_000
+
+
+def _randomization_design_evidence(profile: dict[str, Any]) -> dict[str, Any]:
+    """Разделяет явное подтверждение рандомизации и эвристику по имени поля."""
+    context = profile.get("context_hints") or {}
+    primary_method = str(context.get("primary_method") or "").lower()
+    explicit = bool(
+        context.get("randomization_unit")
+        or (
+            context.get("analysis_mode") == "confirmatory"
+            and primary_method in {"a/b test", "ab test", "a/b", "ab"}
+        )
+    )
+    name_heuristic = any(
+        re.search(r"(experiment|variant|ab_group|test_group)", str(card["name"]), re.I)
+        for card in profile.get("column_cards", [])
+    )
+    has_randomization_unit = any(
+        re.search(
+            r"(randomization|assignment|experiment)_unit|unit_(id|key)|рандом",
+            str(card["name"]),
+            re.I,
+        )
+        for card in profile.get("column_cards", [])
+    )
+    has_planned_allocation = any(
+        re.search(
+            r"(expected|planned|target).*(share|allocation|ratio)",
+            str(card["name"]),
+            re.I,
+        )
+        for card in profile.get("column_cards", [])
+    )
+    structurally_recognized = bool(name_heuristic and has_randomization_unit and has_planned_allocation)
+    return {
+        "candidate": bool(explicit or name_heuristic),
+        "confirmed": explicit,
+        "structurally_recognized": structurally_recognized,
+        "source": (
+            "research_context"
+            if explicit
+            else "structural_experiment_fields"
+            if structurally_recognized
+            else "name_heuristic"
+            if name_heuristic
+            else "not_found"
+        ),
+        "caution": (
+            None
+            if explicit
+            else "Структура похожа на эксперимент, но предметное подтверждение рандомизации всё ещё обязательно."
+            if structurally_recognized
+            else "Название колонки только предлагает A/B-кандидат и не доказывает случайное назначение."
+            if name_heuristic
+            else "Признаки экспериментального назначения не найдены."
+        ),
+    }
+
+
+def _has_randomization_design(profile: dict[str, Any]) -> bool:
+    """Возвращает True для явного или эвристического A/B-кандидата."""
+    return bool(_randomization_design_evidence(profile)["candidate"])
+
+
+def _has_confirmed_randomization_design(profile: dict[str, Any]) -> bool:
+    """Возвращает True только при явном контракте рандомизации."""
+    return bool(_randomization_design_evidence(profile)["confirmed"])
+
+
+def _has_recognized_randomization_design(profile: dict[str, Any]) -> bool:
+    """Возвращает True для явного или структурно распознанного эксперимента."""
+    evidence = _randomization_design_evidence(profile)
+    return bool(evidence["confirmed"] or evidence["structurally_recognized"])
 INFERENCE_SAMPLE_RANDOM_STATE = 20260616
 INFERENCE_STABILITY_SAMPLE_ROWS = 25_000
 INFERENCE_STABILITY_RANDOM_STATES = [20260617, 20260618, 20260619, 20260620, 20260621]
@@ -409,4 +482,40 @@ def _round_float(value: Any) -> float | None:
     if pd.isna(value):
         return None
     return round(float(value), 4)
+
+
+def _column_unique_count(profile: dict[str, Any], name: str | None) -> int:
+    """Возвращает число уникальных значений колонки из готового профиля."""
+    if not name:
+        return 0
+    for card in profile.get("column_cards", []):
+        if card.get("name") == name:
+            return int(card.get("unique", 0))
+    return 0
+
+
+def _llm_status_label(
+    llm_status: dict[str, Any] | None,
+    *,
+    detailed: bool = False,
+) -> str:
+    """Возвращает единое описание фактического состояния LLM-слоя."""
+    if not isinstance(llm_status, dict) or not llm_status.get("enabled"):
+        return "не настроена"
+    if not llm_status.get("preflight_ok"):
+        if detailed:
+            return f"preflight не прошёл ({llm_status.get('preflight_status', 'failed')})"
+        return "preflight failed"
+    if llm_status.get("used_for_markup"):
+        return (
+            "preflight ok, структурированная разметка получена"
+            if detailed
+            else "preflight ok, разметка получена"
+        )
+    if detailed:
+        return (
+            "preflight ok, структурированная разметка не использована "
+            f"({llm_status.get('markup_status', 'unknown')})"
+        )
+    return "preflight ok, fallback"
 

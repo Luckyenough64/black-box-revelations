@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Mapping
 
@@ -40,6 +41,7 @@ class ResearchContext:
     research_goal: str | None = None
     instrument: str | None = None
     running_variable: str | None = None
+    rd_cutoff: float | None = None
     intervention: str | None = None
     duration: str | None = None
     event: str | None = None
@@ -102,6 +104,8 @@ class ResearchContext:
             raise ValueError("research_context.analysis_looks должен быть положительным целым числом")
         if context.planned_treatment_share is not None and not 0 < float(context.planned_treatment_share) < 1:
             raise ValueError("research_context.planned_treatment_share должен находиться между 0 и 1")
+        if context.rd_cutoff is not None and not math.isfinite(float(context.rd_cutoff)):
+            raise ValueError("research_context.rd_cutoff должен быть конечным числом")
         for field in ("study_brief", "research_goal", "grain", "exclusion_rule"):
             value = getattr(context, field)
             if value is not None and not isinstance(value, str):

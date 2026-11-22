@@ -178,3 +178,18 @@ def test_safety_matrix_simplifies_method_terms_and_shows_dataframe_shape():
     assert "стабильное соотношение рисков во времени" in html
     assert "duration" in html
     assert "event 0/1" in html
+
+
+def test_multiple_testing_summary_formats_tiny_p_value_as_bound():
+    html = reporting._multiple_testing_summary_html(
+        {
+            "exploratory_tests_count": 1,
+            "confirmatory_tests_count": 0,
+            "correction_method": "Benjamini-Hochberg",
+            "raw_min_p_value": 0.0,
+            "adjusted_min_p_value": 0.00001,
+        }
+    )
+
+    assert html.count("&lt; 0.0001") == 2
+    assert "p-value</strong>: 0.0" not in html

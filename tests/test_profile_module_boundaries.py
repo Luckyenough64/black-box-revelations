@@ -72,6 +72,22 @@ def test_profile_handles_list_like_values_inside_cells():
     assert profile._safe_duplicate_count(frame) == 0
 
 
+def test_inferred_roles_exclude_columns_with_nested_cells():
+    frame = pd.DataFrame(
+        {
+            "outcome_score": np.arange(80, dtype=float),
+            "treatment_flag": [[0], [1]] * 40,
+            "control_payload": [{"x": index} for index in range(80)],
+            "safe_control": np.linspace(0.0, 1.0, 80),
+        }
+    )
+
+    roles = bbr._infer_roles(profile._build_profile(frame))
+
+    assert "treatment_flag" not in roles["treatment_candidates"]
+    assert "control_payload" not in roles["control_candidates"]
+
+
 def test_profile_marks_service_flags_as_derived_risks():
     frame = pd.DataFrame(
         {

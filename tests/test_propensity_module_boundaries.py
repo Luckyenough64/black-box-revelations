@@ -1,5 +1,6 @@
 import pandas as pd
 import numpy as np
+import pytest
 
 import black_box_revelations as bbr
 import black_box_revelations_propensity as propensity
@@ -12,6 +13,20 @@ def test_propensity_builders_are_exported_from_propensity_module():
     assert bbr._build_doubly_robust_pipeline is propensity._build_doubly_robust_pipeline
     assert bbr._build_dml_pipeline is propensity._build_dml_pipeline
     assert bbr._fit_linear_predictions is propensity._fit_linear_predictions
+
+
+def test_hajek_weighted_mean_variance_uses_squared_normalized_weights():
+    values = np.array([0.0, 1.0, 3.0])
+    weights = np.array([1.0, 2.0, 4.0])
+
+    mean, estimator_variance = propensity._hajek_weighted_mean_variance(values, weights)
+    expected_mean = float(np.sum(weights * values) / np.sum(weights))
+    expected_variance = float(
+        np.sum((weights ** 2) * ((values - expected_mean) ** 2)) / (np.sum(weights) ** 2)
+    )
+
+    assert mean == pytest.approx(expected_mean)
+    assert estimator_variance == pytest.approx(expected_variance)
 
 
 def test_propensity_module_prepares_overlap_and_balance():

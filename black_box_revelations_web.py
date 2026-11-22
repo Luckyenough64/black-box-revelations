@@ -202,7 +202,7 @@ def _render_inline_markdown(text: str) -> str:
     def replace_link(match: re.Match[str]) -> str:
         label = match.group(1)
         href = match.group(2)
-        if not href.startswith(SAFE_LINK_SCHEMES):
+        if href.startswith("//") or not href.startswith(SAFE_LINK_SCHEMES):
             return label
         return f'<a href="{escape(href, quote=True)}" rel="noreferrer">{label}</a>'
 

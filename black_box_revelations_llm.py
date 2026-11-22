@@ -11,9 +11,9 @@ from typing import Any, Protocol
 
 SECRET_OR_INTERNAL_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
-    re.compile(r"vamcl[A-Za-z0-9_-]{12,}", re.I),
     re.compile(r"(?i)(api[_-]?key|api[_-]?token|bearer)\s*[:=]\s*['\"]?[A-Za-z0-9_.-]{12,}"),
-    re.compile(r"https?://[^\s\"']*(?:gateway|internal|corp|proton|localhost|127\.0\.0\.1)[^\s\"']*", re.I),
+    re.compile(r"\b[A-Za-z0-9_-]{40,}\b"),
+    re.compile(r"https?://[^\s\"']+", re.I),
 )
 
 
@@ -32,6 +32,27 @@ class LLMProvider(Protocol):
 
     def generate_json(self, prompt: str, *, schema_name: str) -> dict[str, Any]:
         """Возвращает JSON-совместимый словарь по готовому prompt."""
+
+
+def _openai_compatible_text(client: Any, model: str, prompt: str) -> tuple[str, str]:
+    """Пробует Responses API, затем совместимый Chat Completions API."""
+    responses_error: Exception | None = None
+    try:
+        response = client.responses.create(model=model, input=prompt)
+        return str(response.output_text), "responses"
+    except Exception as exc:
+        responses_error = exc
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return str(response.choices[0].message.content), "chat.completions"
+    except Exception as chat_error:
+        raise RuntimeError(
+            "OpenAI-compatible provider не поддержал ни Responses API, ни Chat Completions API. "
+            f"Responses: {redact_public_text(responses_error)}; chat.completions: {redact_public_text(chat_error)}"
+        ) from chat_error
 
 
 @dataclass
@@ -58,11 +79,11 @@ class OpenAICompatibleProvider:
 
         try:
             client = OpenAI(api_key=self.api_key, base_url=self.base_url)
-            response = client.responses.create(
-                model=self.model,
-                input='Верни строго JSON: {"ok": true, "message": "pong"}',
+            raw_text, transport = _openai_compatible_text(
+                client,
+                self.model,
+                'Верни строго JSON: {"ok": true, "message": "pong"}',
             )
-            raw_text = str(response.output_text)
             parsed = parse_llm_json_response(raw_text)
             ok = bool(parsed.get("ok")) or "pong" in raw_text.lower()
             return {
@@ -70,6 +91,7 @@ class OpenAICompatibleProvider:
                 "model": self.model,
                 "ok": ok,
                 "status": "ok" if ok else "unexpected_response",
+                "transport": transport,
                 "message": "LLM preflight прошёл." if ok else "LLM ответила, но не вернула ожидаемый pong.",
             }
         except Exception as exc:
@@ -93,8 +115,7 @@ class OpenAICompatibleProvider:
 
         try:
             client = OpenAI(api_key=self.api_key, base_url=self.base_url)
-            response = client.responses.create(model=self.model, input=prompt)
-            raw_text = response.output_text
+            raw_text, transport = _openai_compatible_text(client, self.model, prompt)
         except Exception as exc:
             return {
                 "provider": self.provider_name,
@@ -104,6 +125,7 @@ class OpenAICompatibleProvider:
         parsed = parse_llm_json_response(raw_text)
         parsed.setdefault("provider", self.provider_name)
         parsed.setdefault("model", self.model)
+        parsed.setdefault("transport", transport)
         return parsed
 
 
@@ -137,7 +159,7 @@ def build_dataframe_markup_prompt(
     roles: dict[str, list[str]],
     associations: list[dict[str, Any]],
 ) -> str:
-    """Собирает prompt без сырых строк датафрейма: только профиль, роли и агрегаты."""
+    """Собирает prompt без сырых строк и экстремумов: только безопасные агрегаты."""
     prompt_payload = {
         "dataset": {
             "rows": profile["rows"],
@@ -214,6 +236,13 @@ def _llm_safe_column_cards(column_cards: list[dict[str, Any]]) -> list[dict[str,
     }
     for card in column_cards:
         safe = {key: value for key, value in card.items() if key in allowed_keys}
+        if isinstance(safe.get("stats"), dict):
+            safe["stats"] = {
+                key: value
+                for key, value in safe["stats"].items()
+                if key not in {"min", "max"}
+            }
+            safe["numeric_extremes_shared"] = False
         if "top_values" in card:
             safe["top_values_redacted"] = [
                 {"rank": index + 1, "count": int(item.get("count", 0))}

@@ -9,6 +9,7 @@ stand.
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 from typing import Any
 
 import pandas as pd
@@ -53,12 +54,20 @@ def holm_adjustment(p_values: list[float]) -> list[float]:
     return adjusted
 
 
-def two_group_difference(left: pd.Series, right: pd.Series) -> dict[str, Any]:
+def two_group_difference(
+    left: pd.Series,
+    right: pd.Series,
+    *,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
     """Считает разницу двух групп, доверительный интервал и p-value.
 
     Для бинарных 0/1-метрик используется z-тест двух долей и Newcombe-интервал
     на базе Wilson. Для непрерывных метрик используется t-тест Уэлча.
     """
+    if not 0 < float(alpha) < 1:
+        raise ValueError("alpha должен находиться между 0 и 1")
+    confidence_level = 1.0 - float(alpha)
     left_mean = float(left.mean())
     right_mean = float(right.mean())
     difference = right_mean - left_mean
@@ -69,6 +78,7 @@ def two_group_difference(left: pd.Series, right: pd.Series) -> dict[str, Any]:
             len(left),
             int(right.sum()),
             len(right),
+            z_value=NormalDist().inv_cdf(1 - alpha / 2),
         )
         pooled = (float(left.sum()) + float(right.sum())) / (len(left) + len(right))
         se_null = math.sqrt(max(pooled * (1 - pooled) * (1 / len(left) + 1 / len(right)), 0.0))
@@ -84,6 +94,7 @@ def two_group_difference(left: pd.Series, right: pd.Series) -> dict[str, Any]:
             "standardized_effect": 0.0 if pooled_std == 0 else difference / pooled_std,
             "relative_difference": None if left_mean == 0 else difference / abs(left_mean),
             "inference_method": "двухпропорциональный z-тест и Newcombe-интервал на основе Wilson",
+            "confidence_level": confidence_level,
         }
 
     left_variance = float(left.var(ddof=1))
@@ -101,7 +112,7 @@ def two_group_difference(left: pd.Series, right: pd.Series) -> dict[str, Any]:
         else float(len(left) + len(right) - 2)
     )
     t_value = 0.0 if se == 0 else difference / se
-    critical_value = student_t_ppf(0.975, degrees_of_freedom)
+    critical_value = student_t_ppf(1 - alpha / 2, degrees_of_freedom)
     pooled_variance = (
         ((len(left) - 1) * float(left.var(ddof=1)) + (len(right) - 1) * float(right.var(ddof=1)))
         / max(len(left) + len(right) - 2, 1)
@@ -118,6 +129,7 @@ def two_group_difference(left: pd.Series, right: pd.Series) -> dict[str, Any]:
         "standardized_effect": 0.0 if pooled_std == 0 else difference / pooled_std,
         "relative_difference": None if left_mean == 0 else difference / abs(left_mean),
         "inference_method": "t-тест Уэлча и t-интервал с приближением Уэлча-Саттертуэйта",
+        "confidence_level": confidence_level,
     }
 
 
@@ -145,13 +157,15 @@ def newcombe_difference_interval(
     left_total: int,
     right_successes: int,
     right_total: int,
+    *,
+    z_value: float = 1.959963984540054,
 ) -> tuple[float, float]:
     """Возвращает Newcombe-интервал разницы независимых долей на базе Wilson."""
     left_rate = left_successes / left_total
     right_rate = right_successes / right_total
     difference = right_rate - left_rate
-    left_low, left_high = wilson_interval(left_successes, left_total)
-    right_low, right_high = wilson_interval(right_successes, right_total)
+    left_low, left_high = wilson_interval(left_successes, left_total, z_value=z_value)
+    right_low, right_high = wilson_interval(right_successes, right_total, z_value=z_value)
     lower = difference - math.sqrt((right_rate - right_low) ** 2 + (left_high - left_rate) ** 2)
     upper = difference + math.sqrt((right_high - right_rate) ** 2 + (left_rate - left_low) ** 2)
     return max(-1.0, lower), min(1.0, upper)

@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from black_box_revelations_contracts import GovernanceContract
+from black_box_revelations_common import _dedupe
 
 
 INFERENTIAL_RESULT_FIELDS = {
@@ -25,6 +26,22 @@ INFERENTIAL_RESULT_FIELDS = {
     "ci_high",
     "p_value",
     "std_error",
+    "crude_coef",
+    "adjusted_coef",
+    "crude_odds_ratio",
+    "adjusted_odds_ratio",
+    "crude_irr",
+    "adjusted_irr",
+    "coef_min",
+    "coef_median",
+    "coef_max",
+    "coef_std",
+    "odds_ratio_min",
+    "odds_ratio_median",
+    "odds_ratio_max",
+    "irr_min",
+    "irr_median",
+    "irr_max",
 }
 
 
@@ -120,6 +137,12 @@ BLOCKING_REASON_RULES = [
         "Проверить несколько независимых подвыборок, масштабируемый backend или полный расчёт на агрегированном уровне.",
     ),
     (
+        "diagnostic_failure",
+        "диагностика метода",
+        r"(не пройд.*провер.*параллельн|pre-trend|placebo-дат|не прош.*диагност|proportional hazards|ph.?диагност|баланс после|сильн.*дисбаланс.*до эксперимент|smd|совпадающ.*врем|ties|breslow)",
+        "Устранить провал диагностики или выбрать другой метод.",
+    ),
+    (
         "invalid_time_structure",
         "временная структура",
         r"(временн.*не разобра|до и после|pre.?period|post.?period|дата(?!фрейм)|обратн.*переключ)",
@@ -168,10 +191,10 @@ BLOCKING_REASON_RULES = [
         "Исправить роли колонок и исключить признаки из будущего или производные результаты.",
     ),
     (
-        "diagnostic_failure",
-        "диагностика метода",
-        r"(не прош.*диагност|proportional hazards|ph.?диагност|баланс после|smd|совпадающ.*врем|ties|breslow)",
-        "Устранить провал диагностики или выбрать другой метод.",
+        "panel_design_requires_longitudinal_estimator",
+        "структура панельных данных",
+        r"(панельн.*дизайн|повторн.*строк.*времен|игнорирует динамику)",
+        "Использовать DiD, event-study или другой продольный оценщик либо агрегировать валидный baseline-срез.",
     ),
     (
         "unsupported_structure",
@@ -182,15 +205,17 @@ BLOCKING_REASON_RULES = [
 ]
 
 
-def _dedupe(values: list[str]) -> list[str]:
-    result: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        normalized = str(value).strip()
-        if normalized and normalized not in seen:
-            result.append(normalized)
-            seen.add(normalized)
-    return result
+def _redact_inferential_payload(value: Any) -> Any:
+    """Удаляет оценки и интервалы из технического следа остановленного расчёта."""
+    if isinstance(value, dict):
+        return {
+            key: _redact_inferential_payload(nested)
+            for key, nested in value.items()
+            if key not in INFERENTIAL_RESULT_FIELDS
+        }
+    if isinstance(value, list):
+        return [_redact_inferential_payload(item) for item in value]
+    return value
 
 
 def normalize_blocking_reason(reason: str, *, source: str) -> dict[str, str]:
@@ -302,7 +327,7 @@ def enforce_result_publication_contract(pipeline: dict[str, Any]) -> dict[str, A
     updated["blocking_reason_details"] = blocking_reason_details
     updated["blocking_reason_codes"] = _dedupe([item["code"] for item in blocking_reason_details])
     if blocked and has_inferential_rows:
-        updated["diagnostic_result_table"] = rows
+        updated["diagnostic_result_table"] = _redact_inferential_payload(rows)
         reasons = list(updated.get("blocking_reasons") or updated.get("score_reasons") or [])
         updated["result_table"] = [
             {
@@ -311,6 +336,21 @@ def enforce_result_publication_contract(pipeline: dict[str, Any]) -> dict[str, A
             }
             for reason in reasons[:4]
         ] or [{"решение": "результат скрыт", "причина": "Расчёт или интерпретация остановлены навигатором."}]
+    if blocked:
+        if updated.get("diagnostic_result_table"):
+            updated["diagnostic_result_table"] = _redact_inferential_payload(
+                updated["diagnostic_result_table"]
+            )
+        metrics = dict(updated.get("metrics") or {})
+        for key in (
+            "coefficient_audit",
+            "primary_coefficient_stability",
+            "subsample_stability",
+        ):
+            if key in metrics:
+                metrics[key] = _redact_inferential_payload(metrics[key])
+        updated["metrics"] = metrics
+        updated["chart"] = []
 
     updated["effect_published"] = bool(updated.get("effect_estimated")) and publication_status != "hidden"
     updated["result_interpretable"] = publication_status != "hidden"

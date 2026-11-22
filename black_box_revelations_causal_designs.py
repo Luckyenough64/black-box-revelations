@@ -21,11 +21,13 @@ from black_box_revelations_causal_common import (
 )
 from black_box_revelations_common import (
     CAUSAL_HEURISTIC_THRESHOLDS,
+    _column_unique_count,
     _column_semantic_text,
     _first,
     _round_float,
 )
 from black_box_revelations_regression import _fit_ols_specification
+from black_box_revelations_stats import student_t_cdf, student_t_ppf
 from black_box_revelations_table_ops import (
     safe_nunique as _safe_nunique,
     safe_unique_values as _safe_unique_values,
@@ -83,15 +85,6 @@ def _find_intervention_candidate(profile: dict[str, Any]) -> str | None:
         if re.search(r"(intervention|launch|release|rollout|policy|campaign|experiment_start|event_date|after_|post_)", _column_semantic_text(card), re.I):
             return name
     return None
-
-
-def _column_unique_count(profile: dict[str, Any], name: str | None) -> int:
-    if not name:
-        return 0
-    for card in profile["column_cards"]:
-        if card["name"] == name:
-            return int(card.get("unique", 0))
-    return 0
 
 
 def _build_iv_pipeline(
@@ -289,6 +282,13 @@ def _iv_strength_tier(first_f: float) -> str:
 
 def _find_rd_cutoff(df: pd.DataFrame, profile: dict[str, Any], running: str) -> float | None:
     """Ищет только явно заданный константный порог назначения."""
+    context_cutoff = (profile.get("context_hints") or {}).get("rd_cutoff")
+    if context_cutoff is not None:
+        try:
+            cutoff = float(context_cutoff)
+        except (TypeError, ValueError):
+            return None
+        return cutoff if math.isfinite(cutoff) else None
     for name in profile["numeric_columns"]:
         if name == running or not re.search(r"(cutoff|threshold|порог)", name, re.I):
             continue
@@ -343,9 +343,19 @@ def _build_rd_pipeline(
     """Оценивает локальный скачок у явно обнаруженного порога."""
     outcome = _first(roles["outcome_candidates"])
     running = _find_running_variable_candidate(profile, roles)
-    if not outcome or not running or outcome not in profile["numeric_columns"]:
+    if (
+        not outcome
+        or not running
+        or outcome == running
+        or outcome not in profile["numeric_columns"]
+    ):
         return None
     cutoff = _find_rd_cutoff(df, profile, running)
+    cutoff_source = (
+        "research_context"
+        if (profile.get("context_hints") or {}).get("rd_cutoff") is not None
+        else "explicit_threshold_column"
+    )
     if cutoff is None:
         question = f"Есть ли локальный скачок {outcome!r} около заранее заданного порога {running!r}?"
         return _stopped_causal_pipeline(
@@ -377,7 +387,7 @@ def _build_rd_pipeline(
         "outcome": outcome,
         "running_variable": running,
         "cutoff": cutoff,
-        "cutoff_source": "explicit_threshold_column",
+        "cutoff_source": cutoff_source,
         "rows_used": len(work),
         "bandwidth_rule": "1.84 * SD(running) * n^(-1/5), затем чувствительность 0.5x/1x/1.5x",
         "bandwidth_sensitivity": windows,
@@ -505,20 +515,28 @@ def _fit_hac_specification(
             cross = scores[lag:].T @ scores[:-lag]
             meat += weight * (cross + cross.T)
         covariance = bread @ meat @ bread
+        degrees_of_freedom = max(len(y) - design.shape[1], 1)
+        small_sample_correction = (
+            len(y)
+            / degrees_of_freedom
+            * (1 + 2 * usable_lag / max(len(y), 1))
+        )
+        covariance *= small_sample_correction
         std_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
     except np.linalg.LinAlgError:
         return None
     rows: list[dict[str, Any]] = []
     coefficient_map: dict[str, dict[str, Any]] = {}
+    critical_value = student_t_ppf(0.975, degrees_of_freedom)
     for name, coef, std_error in zip(names, beta, std_errors):
         statistic = 0.0 if std_error == 0 else float(coef / std_error)
         row = {
             "term": name,
             "coef": _round_float(coef),
             "std_error": _round_float(std_error),
-            "p_value": _round_float(math.erfc(abs(statistic) / math.sqrt(2))),
-            "ci_low": _round_float(coef - 1.96 * std_error),
-            "ci_high": _round_float(coef + 1.96 * std_error),
+            "p_value": _round_float(2 * (1 - student_t_cdf(abs(statistic), degrees_of_freedom))),
+            "ci_low": _round_float(coef - critical_value * std_error),
+            "ci_high": _round_float(coef + critical_value * std_error),
         }
         rows.append(row)
         coefficient_map[name] = row
@@ -528,6 +546,7 @@ def _fit_hac_specification(
         "residuals": residuals,
         "fitted": fitted,
         "max_lag": usable_lag,
+        "small_sample_correction": _round_float(small_sample_correction),
     }
 
 

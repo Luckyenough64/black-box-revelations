@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
@@ -34,13 +35,16 @@ from black_box_revelations_common import (
     MAX_INFERENCE_ROWS,
     _build_outcome_model,
     _cluster_warning,
+    _column_unique_count,
     _column_semantic_text,
     _dedupe,
     _find_unsafe_categorical_predictors,
     _find_unsafe_predictors,
     _first,
+    _has_randomization_design,
     _is_explicit_formula_pair,
     _looks_like_formula_component,
+    _llm_status_label,
     _name_tokens,
     _round_float,
     _safe_lstsq,
@@ -512,7 +516,7 @@ def _validate_input_dataframe_shape(df: pd.DataFrame) -> None:
     if non_string_columns:
         raise ValueError(
             "reveal_dataframe ожидает строковые имена колонок. "
-            f"Нестрочные имена: {non_string_columns[:8]}. "
+            f"Имена не строкового типа: {non_string_columns[:8]}. "
             "Переименуйте колонки явно, например df = df.rename(columns={0: 'metric_0'})."
         )
     raw_duplicates = pd.Index(df.columns).duplicated(keep=False)
@@ -541,7 +545,7 @@ def _infer_roles(profile: dict[str, Any]) -> dict[str, list[str]]:
     def score_outcome(name: str) -> int:
         text = _column_semantic_text(cards[name])
         score = 0
-        if cards[name]["is_constant"]:
+        if cards[name]["is_constant"] or cards[name].get("has_nested_values"):
             return -100
         if cards[name]["is_near_constant"]:
             score -= 2
@@ -573,7 +577,7 @@ def _infer_roles(profile: dict[str, Any]) -> dict[str, list[str]]:
     def score_treatment(name: str) -> int:
         text = _column_semantic_text(cards[name])
         score = 0
-        if cards[name]["is_constant"]:
+        if cards[name]["is_constant"] or cards[name].get("has_nested_values"):
             return -100
         if cards[name]["is_near_constant"]:
             score -= 2
@@ -613,6 +617,7 @@ def _infer_roles(profile: dict[str, Any]) -> dict[str, list[str]]:
         if card["kind"] in {"numeric", "categorical", "binary"}
         and not card["is_constant"]
         and not card["is_near_constant"]
+        and not card.get("has_nested_values")
         and not card["is_unique_identifier"]
         and not _looks_like_assignment_unit(card["name"])
         and card.get("measurement_stage") != "post"
@@ -692,6 +697,33 @@ def _apply_research_context(
                     "reason": f"Явный control {name!r} описан как измеренный после воздействия и исключён из факторов сравнения.",
                 }
             )
+    if (
+        context.outcome
+        and context.treatment
+        and _looks_like_outcome_derived_treatment(context.outcome, context.treatment)
+    ):
+        conflicts.append(
+            {
+                "column": context.treatment,
+                "roles": ["treatment", "derived_from_outcome"],
+                "reason": (
+                    f"Явное воздействие {context.treatment!r} похоже на порог или производную "
+                    f"от результата {context.outcome!r}; причинная интерпретация заблокирована."
+                ),
+            }
+        )
+    unique_conflicts = []
+    seen_conflicts = set()
+    for conflict in conflicts:
+        key = (
+            str(conflict.get("column")),
+            tuple(conflict.get("roles") or ()),
+            str(conflict.get("reason")),
+        )
+        if key not in seen_conflicts:
+            unique_conflicts.append(conflict)
+            seen_conflicts.add(key)
+    conflicts = unique_conflicts
     updated["role_conflicts"] = [*updated["role_conflicts"], *conflicts]
     input_contract["research_context"]["conflicts"] = conflicts
     input_contract["research_context"]["applied_roles"] = {
@@ -728,27 +760,54 @@ def _find_associations(
         if _is_association_metric(cards[name])
     ]
 
-    associations: list[dict[str, Any]] = []
+    if len(numeric_columns) < 2:
+        return []
+    association_rows = min(len(df), MAX_INFERENCE_ROWS)
+    sampled = df[numeric_columns]
+    if len(sampled) > association_rows:
+        sampled = sampled.sample(n=association_rows, random_state=20260615)
+    numeric = sampled.apply(pd.to_numeric, errors="coerce")
+    pearson_matrix = numeric.corr(method="pearson", min_periods=30)
+    spearman_matrix = numeric.corr(method="spearman", min_periods=30)
+    valid = numeric.notna().astype(np.int64)
+    pair_counts = valid.T.dot(valid)
+
+    candidates: list[dict[str, Any]] = []
     for left, right in combinations(numeric_columns, 2):
-        pair = df[[left, right]].dropna()
-        if len(pair) < 30:
+        pair_count = int(pair_counts.loc[left, right])
+        if pair_count < 30:
             continue
-        pearson = pair[left].corr(pair[right], method="pearson")
-        spearman = pair[left].rank().corr(pair[right].rank(), method="pearson")
+        pearson = pearson_matrix.loc[left, right]
+        spearman = spearman_matrix.loc[left, right]
         if pd.isna(pearson) or pd.isna(spearman):
             continue
         strength = max(abs(float(pearson)), abs(float(spearman)))
-        if strength < threshold:
-            continue
-        associations.append(
+        p_values = []
+        for correlation in (float(pearson), float(spearman)):
+            denominator = max(1.0 - correlation ** 2, 1e-12)
+            statistic = abs(correlation) * math.sqrt(max(pair_count - 2, 1) / denominator)
+            p_values.append(2 * (1 - _student_t_cdf(statistic, max(pair_count - 2, 1))))
+        candidates.append(
             {
                 "columns": [left, right],
                 "pearson": round(float(pearson), 4),
                 "spearman": round(float(spearman), 4),
-                "n": int(len(pair)),
+                "n": pair_count,
+                "strength": strength,
+                "p_value": min(1.0, 2 * min(p_values)),
+                "sampled": len(df) > association_rows,
                 "risk_note": _association_risk_note(left, right),
             }
         )
+
+    adjusted = _holm_adjustment([float(item["p_value"]) for item in candidates])
+    associations = []
+    for item, adjusted_p in zip(candidates, adjusted):
+        if float(item["strength"]) < threshold or adjusted_p > 0.05:
+            continue
+        item["p_value_adjusted_holm"] = _round_float(adjusted_p)
+        item.pop("strength", None)
+        associations.append(item)
 
     associations.sort(
         key=lambda item: max(abs(item["pearson"]), abs(item["spearman"])),
@@ -2045,22 +2104,6 @@ def _method_step_keywords(method: str) -> set[str]:
 
 
 
-def _has_randomization_design(profile: dict[str, Any]) -> bool:
-    return any(
-        re.search(r"(experiment|variant|ab_group|test_group)", str(card["name"]), re.I)
-        for card in profile["column_cards"]
-    )
-
-
-def _column_unique_count(profile: dict[str, Any], name: str | None) -> int:
-    if not name:
-        return 0
-    for card in profile["column_cards"]:
-        if card["name"] == name:
-            return int(card.get("unique", 0))
-    return 0
-
-
 def _column_kind_by_name(profile: dict[str, Any], name: str | None) -> str | None:
     if not name:
         return None
@@ -2110,7 +2153,8 @@ def _enrich_method_cards(
         for group in method_priority.values()
         for item in group
     }
-    outcome = _first(roles["outcome_candidates"]) or "outcome"
+    outcome = _first(roles["outcome_candidates"])
+    outcome_label = outcome or "результат, который нужно определить"
     treatment = _first(roles["treatment_candidates"]) or "treatment"
     controls = roles["control_candidates"][:5]
 
@@ -2122,7 +2166,7 @@ def _enrich_method_cards(
         item["claim_type"] = _method_claim_type(method)
         item.setdefault(
             "research_question",
-            _method_research_question(method, outcome, treatment),
+            _method_research_question(method, outcome_label, treatment),
         )
         item.setdefault("outcome", outcome)
         item.setdefault("treatment", treatment if method != "Correlation Screening" else "")
@@ -2723,6 +2767,7 @@ def _build_alternative_specification_pipelines(
     grain_hypothesis: dict[str, Any],
 ) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
+    pipeline_cache: dict[tuple[tuple[str, tuple[str, ...]], ...], list[dict[str, Any]]] = {}
     selected = [
         specification
         for specification in research_specifications
@@ -2732,12 +2777,18 @@ def _build_alternative_specification_pipelines(
     for specification in selected:
         local_roles = _roles_for_specification(inferred_roles, specification)
         local_matrix = _build_method_safety_matrix(profile, local_roles)
-        pipelines = _build_research_pipelines(
-            df=df,
-            profile=profile,
-            roles=local_roles,
-            associations=associations,
+        role_key = tuple(
+            (name, tuple(str(value) for value in local_roles.get(name, [])))
+            for name in sorted(local_roles)
         )
+        if role_key not in pipeline_cache:
+            pipeline_cache[role_key] = _build_research_pipelines(
+                df=df,
+                profile=profile,
+                roles=local_roles,
+                associations=associations,
+            )
+        pipelines = deepcopy(pipeline_cache[role_key])
         pipelines = [
             pipeline
             for pipeline in pipelines
@@ -2805,6 +2856,13 @@ def _apply_multiple_testing_audit(
             family = "confirmatory_guardrail"
         else:
             family = "exploratory_search"
+        pipeline_status = typed.status if typed is not None else str(pipeline.get("status", ""))
+        publication_status = (
+            typed.result_publication.get("status")
+            if typed is not None
+            else (pipeline.get("result_publication") or {}).get("status")
+        )
+        inference_hidden = pipeline_status == "stopped" or publication_status == "hidden"
         for table_name in ("result_table", "diagnostic_result_table"):
             if typed is not None and table_name == "result_table":
                 source_rows = typed.result_rows
@@ -2814,6 +2872,8 @@ def _apply_multiple_testing_audit(
                 source_rows = pipeline.get(table_name) or []
             rows = [dict(row) for row in source_rows or []]
             pipeline[table_name] = rows
+            if inference_hidden:
+                continue
             for row_index, row in enumerate(rows):
                 raw = row.get("p_value")
                 try:
@@ -2837,19 +2897,20 @@ def _apply_multiple_testing_audit(
                     }
                 )
         metrics = typed.metrics_dict if typed is not None else dict(pipeline.get("metrics") or {})
-        _collect_nested_p_values(
-            metrics,
-            tests,
-            {
-                "pipeline_index": pipeline_index,
-                "pipeline_id": pipeline_id,
-                "method": method,
-                "specification_id": specification_id,
-                "table_name": "metrics",
-                "family": family,
-            },
-            path=(),
-        )
+        if not inference_hidden:
+            _collect_nested_p_values(
+                metrics,
+                tests,
+                {
+                    "pipeline_index": pipeline_index,
+                    "pipeline_id": pipeline_id,
+                    "method": method,
+                    "specification_id": specification_id,
+                    "table_name": "metrics",
+                    "family": family,
+                },
+                path=(),
+            )
         pipeline["metrics"] = metrics
 
     tests = _deduplicate_multiple_testing_records(tests)
@@ -2873,11 +2934,15 @@ def _apply_multiple_testing_audit(
         if test["family"] not in confirmatory_families:
             continue
         test["container"]["multiple_testing_family"] = test["family"]
-    confirmatory_adjusted = _holm_adjustment(
-        [float(test["p_value"]) for test in confirmatory_tests]
-    )
-    for test, adjusted_p in zip(confirmatory_tests, confirmatory_adjusted):
-        test["container"]["p_value_adjusted_holm"] = _round_float(adjusted_p)
+    for family_name in sorted(confirmatory_families):
+        family_tests = [
+            test for test in confirmatory_tests if test["family"] == family_name
+        ]
+        family_adjusted = _holm_adjustment(
+            [float(test["p_value"]) for test in family_tests]
+        )
+        for test, adjusted_p in zip(family_tests, family_adjusted):
+            test["container"]["p_value_adjusted_holm"] = _round_float(adjusted_p)
 
     for pipeline in updated_pipelines:
         typed = typed_pipelines[id(pipeline)]
@@ -3059,9 +3124,13 @@ def _collect_nested_p_values(
                 "baseline_balance",
                 "balance",
                 "goodness_of_fit",
+                "coefficient_audit",
+                "primary_coefficient_stability",
             }
             test_role = "diagnostic" if diagnostic_tokens & set(path) else "inferential"
             family = metadata.get("family", "exploratory_search")
+            if "guardrail_audit" in path and str(family).startswith("confirmatory_"):
+                family = "confirmatory_guardrail"
             if value.get("publication_status") == "exploratory_diagnostic_only":
                 family = "exploratory_search"
             records.append(
@@ -3724,7 +3793,7 @@ def _format_short_text(
     llm_status: dict[str, Any],
 ) -> str:
     possible_methods = [item["method"] for item in methods if item["status"] == "possible"][:8]
-    llm_label = _llm_status_label(llm_status)
+    llm_label = _llm_status_label(llm_status, detailed=True)
     lines = [
         "Краткий отчет Black Box Revelations",
         f"Размер: {profile['rows']} строк x {profile['columns']} колонок.",
@@ -3791,15 +3860,6 @@ def _format_short_text(
     ])
     return "\n".join(lines)
 
-
-def _llm_status_label(llm_status: dict[str, Any] | None) -> str:
-    if not isinstance(llm_status, dict) or not llm_status.get("enabled"):
-        return "не настроена"
-    if not llm_status.get("preflight_ok"):
-        return f"preflight не прошёл ({llm_status.get('preflight_status', 'failed')})"
-    if llm_status.get("used_for_markup"):
-        return "preflight ok, структурированная разметка получена"
-    return f"preflight ok, структурированная разметка не использована ({llm_status.get('markup_status', 'unknown')})"
 
 def _rank_candidates(cards: list[dict[str, Any]], score_fn: Any, *, limit: int) -> list[str]:
     scored = [(card["name"], score_fn(card["name"])) for card in cards]

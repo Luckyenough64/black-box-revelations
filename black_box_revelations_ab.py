@@ -14,6 +14,12 @@ from typing import Any, Mapping
 
 import pandas as pd
 
+from black_box_revelations_common import (
+    _first,
+    _has_randomization_design,
+    _randomization_design_evidence,
+    _round_float,
+)
 from black_box_revelations_stats import (
     holm_adjustment as _holm_adjustment,
     student_t_ppf as _student_t_ppf,
@@ -28,26 +34,6 @@ from black_box_revelations_table_ops import (
     safe_unique_values as _safe_unique_values,
     safe_value_counts as _safe_value_counts,
 )
-
-def _round_float(value: Any) -> float | None:
-    """Округляет число для человекочитаемого отчета."""
-    if pd.isna(value):
-        return None
-    return round(float(value), 4)
-
-
-def _first(values: list[str]) -> str | None:
-    """Возвращает первый элемент списка или None."""
-    return values[0] if values else None
-
-
-def _has_randomization_design(profile: dict[str, Any]) -> bool:
-    """Проверяет, похож ли датафрейм на экспериментальный дизайн по названию колонок."""
-    return any(
-        re.search(r"(experiment|variant|ab_group|test_group)", str(card["name"]), re.I)
-        for card in profile["column_cards"]
-    )
-
 
 def _sample_ratio_mismatch_check(
     left_n: int,
@@ -309,6 +295,7 @@ def _build_ab_guardrail_audit(
     control_value: Any,
     variant_value: Any,
     guardrail_metrics: list[str],
+    alpha: float = 0.05,
 ) -> dict[str, Any]:
     """Сравнивает заранее названные защитные метрики между основной парой групп."""
     comparisons = []
@@ -324,7 +311,7 @@ def _build_ab_guardrail_audit(
             right = numeric.loc[frame[treatment] == variant_value].dropna()
             if len(left) < 5 or len(right) < 5:
                 continue
-            result = _two_group_difference(left, right)
+            result = _two_group_difference(left, right, alpha=alpha)
             comparisons.append(
                 {
                     "metric": metric,
@@ -344,7 +331,7 @@ def _build_ab_guardrail_audit(
             right = (frame.loc[frame[treatment] == variant_value, metric].astype(str) == category).astype(int)
             if len(left) < 5 or len(right) < 5:
                 continue
-            result = _two_group_difference(left, right)
+            result = _two_group_difference(left, right, alpha=alpha)
             category_rows.append(
                 {
                     "category": category,
@@ -627,8 +614,17 @@ def _ab_baseline_balance(
         "calculated": bool(features),
         "features": features,
         "max_abs_standardized_difference": _round_float(max_abs),
-        "decision": "warning" if max_abs is not None and max_abs > 0.1 else "ok" if features else "insufficient",
+        "decision": (
+            "failed"
+            if max_abs is not None and max_abs > 0.25
+            else "warning"
+            if max_abs is not None and max_abs > 0.1
+            else "ok"
+            if features
+            else "insufficient"
+        ),
         "threshold": 0.1,
+        "failure_threshold": 0.25,
     }
 
 
@@ -642,6 +638,7 @@ def _ab_cuped_adjustment(
     *,
     predeclared_baseline: str | None = None,
     cuped_mode: str = "auto",
+    alpha: float = 0.05,
 ) -> dict[str, Any]:
     """Считает CUPED-коррекцию с явным разделением строгого и exploratory выбора baseline."""
     if cuped_mode == "crossfit":
@@ -687,7 +684,7 @@ def _ab_cuped_adjustment(
         right = adjusted.loc[sample[treatment] == right_value]
         if len(left) < 5 or len(right) < 5:
             continue
-        comparison = _two_group_difference(left, right)
+        comparison = _two_group_difference(left, right, alpha=alpha)
         raw_variance = float(y.var(ddof=1))
         adjusted_variance = float(adjusted.var(ddof=1))
         reduction = 0.0 if raw_variance <= 0 else 1 - adjusted_variance / raw_variance
@@ -804,7 +801,9 @@ def build_group_comparison_pipeline(
         return None
 
     context = profile.get("context_hints") or {}
+    alpha = float(context.get("alpha", 0.05))
     randomized = _has_randomization_design(profile)
+    randomization_evidence = _randomization_design_evidence(profile)
     unit_column = _find_randomization_unit(profile, treatment) if randomized else None
     baseline_columns = _find_ab_baseline_columns(profile, outcome, treatment, unit_column)
     predeclared_cuped_baseline = context.get("cuped_baseline")
@@ -843,13 +842,13 @@ def build_group_comparison_pipeline(
     if len(left) < 5 or len(right) < 5:
         return None
 
-    comparison = _two_group_difference(left, right)
+    comparison = _two_group_difference(left, right, alpha=alpha)
     pairwise_comparisons = []
     for variant in right_values:
         variant_values = analysis.loc[analysis[treatment] == variant, outcome].astype(float)
         if len(variant_values) < 5:
             continue
-        pairwise = _two_group_difference(left, variant_values)
+        pairwise = _two_group_difference(left, variant_values, alpha=alpha)
         pairwise_comparisons.append(
             {
                 "control_group": str(left_value),
@@ -896,6 +895,7 @@ def build_group_comparison_pipeline(
         baseline_columns,
         predeclared_baseline=str(predeclared_cuped_baseline) if predeclared_cuped_baseline else None,
         cuped_mode=str(context.get("cuped_mode") or "auto"),
+        alpha=alpha,
     )
     mde = _ab_minimum_detectable_effect(
         left,
@@ -915,6 +915,7 @@ def build_group_comparison_pipeline(
         control_value=left_value,
         variant_value=right_value,
         guardrail_metrics=list(context.get("guardrail_metrics") or []),
+        alpha=alpha,
     )
     certification = _build_ab_certification(
         unit_audit=unit_audit,
@@ -936,9 +937,21 @@ def build_group_comparison_pipeline(
         stop_reasons.append("SRM: фактическое распределение групп не совпадает с плановым.")
     if randomized and outcome_missingness["decision"] == "failed":
         stop_reasons.append("Найдены дифференциальные пропуски результата между группами.")
+    if randomized and balance["decision"] == "failed":
+        stop_reasons.append("Сильный дисбаланс факторов до эксперимента ставит рандомизацию под сомнение.")
     if randomized and sequential_testing["decision"] == "failed":
         stop_reasons.append(str(sequential_testing["reason"]))
     calculation_stopped = bool(stop_reasons)
+    diagnostic_warning = bool(
+        randomized
+        and (
+            balance["decision"] in {"warning", "insufficient"}
+            or (
+                not randomization_evidence["confirmed"]
+                and not randomization_evidence["structurally_recognized"]
+            )
+        )
+    )
 
     code = "\n".join(
         [
@@ -976,12 +989,27 @@ def build_group_comparison_pipeline(
         "title": "Исследование: A/B-сравнение" if randomized else "Исследование 2: сравнение двух групп",
         "method": "A/B Test" if randomized else "Group comparison",
         "claim_type": "causal candidate" if randomized else "descriptive",
-        "status": "stopped" if calculation_stopped else "ready",
-        "score": min(100.0, _score_group_comparison(len(left), len(right)) + (10 if randomized else 0)),
+        "status": "stopped" if calculation_stopped else "draft" if diagnostic_warning else "ready",
+        "score": max(
+            0.0,
+            min(
+                100.0,
+                _score_group_comparison(len(left), len(right))
+                + (10 if randomized else 0)
+                - (20 if diagnostic_warning else 0)
+                - (40 if balance["decision"] == "failed" else 0),
+            ),
+        ),
         "score_reasons": [
             *stop_reasons,
             f"Размеры групп на уровне анализа: {len(left)} и {len(right)}.",
-            "Назначение похоже на экспериментальное; причинная интерпретация всё равно требует проверки SRM и рандомизации."
+            (
+                "Рандомизация явно описана в research_context."
+                if randomization_evidence["confirmed"]
+                else "Найдены структурные поля эксперимента; случайное назначение всё равно нужно подтвердить."
+                if randomization_evidence["structurally_recognized"]
+                else "Название поля похоже на экспериментальное, но не доказывает случайное назначение."
+            )
             if randomized
             else "Это полезный первый разрез, но не причинная оценка.",
             f"Баланс до эксперимента: {balance['decision']}.",
@@ -1008,6 +1036,7 @@ def build_group_comparison_pipeline(
             "cuped": cuped,
             "mde": mde,
             "experiment_contract": experiment_contract,
+            "randomization_design": randomization_evidence,
             "sequential_testing": sequential_testing,
             "protocol_audit": protocol_audit,
             "guardrail_audit": guardrail_audit,
@@ -1016,8 +1045,11 @@ def build_group_comparison_pipeline(
         },
         "uncertainty": {
             "available": True,
-            "method": f"95% интервал на уровне единицы рандомизации: {comparison['inference_method']}",
-            "confidence_level": 0.95,
+            "method": (
+                f"{_round_float((1 - alpha) * 100)}% интервал на уровне единицы рандомизации: "
+                f"{comparison['inference_method']}"
+            ),
+            "confidence_level": _round_float(1 - alpha),
         },
         "practical_significance": f"Стандартизированная разница: {_round_float(standardized_effect)} ({practical_label}). Предметный порог значимости должен задать пользователь.",
         "result_table": result_table,

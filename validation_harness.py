@@ -12,6 +12,10 @@ import numpy as np
 import pandas as pd
 
 import black_box_revelations as bbr
+from black_box_revelations_causal_designs import (
+    _fit_2sls_hc0_effect,
+    _fit_hac_specification,
+)
 from ab_validation import (
     run_ab_reference_parity,
     run_ab_sequential_validation,
@@ -85,6 +89,16 @@ REPORT_PIPELINE_EXPECTATIONS: tuple[ReportPipelineExpectation, ...] = (
     ReportPipelineExpectation("ideal_time_series", "ideal", "causal_designs", "its-segmented", "Interrupted Time Series", require_result_table=True),
     ReportPipelineExpectation("ideal_synthetic_control", "ideal", "causal_designs", "synthetic-control", "Synthetic Control", require_result_table=True),
     ReportPipelineExpectation(
+        "did_pretrend_violation",
+        "adversarial",
+        "did",
+        "did",
+        "Difference in Differences",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("diagnostic_failure",),
+    ),
+    ReportPipelineExpectation(
         "weak_iv",
         "adversarial",
         "causal_designs",
@@ -153,6 +167,16 @@ REPORT_PIPELINE_EXPECTATIONS: tuple[ReportPipelineExpectation, ...] = (
         allowed_statuses=("stopped",),
         allowed_publication_statuses=("hidden",),
         expected_blocking_codes=("sample_ratio_mismatch",),
+    ),
+    ReportPipelineExpectation(
+        "ab_baseline_imbalance",
+        "adversarial",
+        "ab",
+        "ab-test",
+        "A/B Test",
+        allowed_statuses=("stopped",),
+        allowed_publication_statuses=("hidden",),
+        expected_blocking_codes=("diagnostic_failure",),
     ),
     ReportPipelineExpectation(
         "ab_differential_attrition",
@@ -1042,10 +1066,15 @@ def _simulate_iv_case(generator: np.random.Generator, replications: int, true_ef
             treatment, np.column_stack([np.ones(size), instrument]), ["const", "instrument"], clusters=None
         )
         predicted = first["fitted"]
-        second = bbr._fit_ols_specification(
-            outcome, np.column_stack([np.ones(size), predicted]), ["const", "effect"], clusters=None
+        actual_design = np.column_stack([np.ones(size), treatment])
+        instrumented_design = np.column_stack([np.ones(size), predicted])
+        effect = _fit_2sls_hc0_effect(
+            outcome,
+            actual_design,
+            instrumented_design,
         )
-        rows.append(_fit_row(second["coefficient_map"]["effect"]))
+        if effect is not None:
+            rows.append(_fit_row(effect))
     return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.20)
 
 
@@ -1083,11 +1112,13 @@ def _simulate_its_case(generator: np.random.Generator, replications: int, true_e
         post = (time >= 25).astype(float)
         after = np.maximum(time - 25, 0) * post
         outcome = 4 + 0.1 * time + true_effect * post + generator.normal(0, 1, size)
-        fit = bbr._fit_ols_specification(
+        fit = _fit_hac_specification(
             outcome, np.column_stack([np.ones(size), time, post, after]),
-            ["const", "trend", "level", "slope"], clusters=None
+            ["const", "trend", "level", "slope"],
+            max_lag=max(1, int(round(size ** 0.25))),
         )
-        rows.append(_fit_row(fit["coefficient_map"]["level"]))
+        if fit is not None:
+            rows.append(_fit_row(fit["coefficient_map"]["level"]))
     return _normal_row_scenario(rows, true_effect=true_effect, bias_tolerance=0.35)
 
 
@@ -1199,10 +1230,19 @@ def _find_pipeline(report: dict[str, Any], expectation: ReportPipelineExpectatio
 
 def _check_interpretation_contract(pipeline: dict[str, Any]) -> list[dict[str, Any]]:
     interpretation = pipeline.get("interpretation") or {}
-    required = ("computed_result", "allowed_conclusions", "forbidden_conclusions", "next_decision_steps")
     violations = []
-    for key in required:
-        if not interpretation.get(key):
+    if not isinstance(interpretation.get("computed_result"), str) or not interpretation["computed_result"].strip():
+        violations.append(
+            {
+                "code": "incomplete_interpretation_contract",
+                "field": "computed_result",
+                "message": "В интерпретационном контракте не заполнено поле computed_result.",
+            }
+        )
+    for key in ("allowed_conclusions", "forbidden_conclusions", "next_decision_steps"):
+        value = interpretation.get(key)
+        invalid = not isinstance(value, list) or (key == "allowed_conclusions" and not value)
+        if invalid:
             violations.append(
                 {
                     "code": "incomplete_interpretation_contract",

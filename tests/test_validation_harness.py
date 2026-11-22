@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 import pytest
+import validation_harness as harness
 
 from validation_harness import (
     REPORT_PIPELINE_EXPECTATIONS,
@@ -61,6 +63,47 @@ def test_validation_harness_has_common_machine_readable_contract():
                 "rejection_rate",
                 "interval_coverage",
             } <= set(scenario)
+
+
+def test_interpretation_contract_allows_empty_optional_lists():
+    pipeline = {
+        "interpretation": {
+            "computed_result": "Посчитана описательная сводка.",
+            "allowed_conclusions": ["Можно описывать наблюдаемый профиль."],
+            "forbidden_conclusions": [],
+            "next_decision_steps": [],
+        }
+    }
+
+    assert harness._check_interpretation_contract(pipeline) == []
+
+
+def test_iv_monte_carlo_uses_production_2sls_estimator(monkeypatch):
+    calls = []
+    original = harness._fit_2sls_hc0_effect
+
+    def tracked(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(harness, "_fit_2sls_hc0_effect", tracked)
+    harness._simulate_iv_case(np.random.default_rng(7), 3, 1.0)
+
+    assert len(calls) == 3
+
+
+def test_its_monte_carlo_uses_production_hac_estimator(monkeypatch):
+    calls = []
+    original = harness._fit_hac_specification
+
+    def tracked(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(harness, "_fit_hac_specification", tracked)
+    harness._simulate_its_case(np.random.default_rng(7), 3, 2.0)
+
+    assert len(calls) == 3
 
 
 def test_scenario_summary_tracks_bias_coverage_and_type_i_error_contract():
@@ -259,10 +302,19 @@ def test_report_validation_harness_exposes_method_coverage_matrix(report_validat
     matrix = report["coverage_matrix"]
 
     assert matrix["A/B Test"]["ideal"] == {"total": 1, "passed": 1, "failed": 0}
-    assert matrix["A/B Test"]["adversarial"] == {"total": 2, "passed": 2, "failed": 0}
+    assert matrix["A/B Test"]["adversarial"] == {"total": 3, "passed": 3, "failed": 0}
     assert sorted(matrix["A/B Test"]["blocking_codes_checked"]) == [
+        "diagnostic_failure",
         "differential_attrition",
         "sample_ratio_mismatch",
+    ]
+    assert matrix["Difference in Differences"]["adversarial"] == {
+        "total": 1,
+        "passed": 1,
+        "failed": 0,
+    }
+    assert matrix["Difference in Differences"]["blocking_codes_checked"] == [
+        "diagnostic_failure"
     ]
     assert matrix["Instrumental Variables"]["blocking_codes_checked"] == ["weak_instrument"]
     assert matrix["Doubly Robust Estimator"]["blocking_codes_checked"] == ["poor_overlap"]
@@ -286,6 +338,8 @@ def test_report_validation_harness_checks_adversarial_blocking_codes(report_vali
     assert "poor_overlap" in scenarios["poor_overlap_dr"]["pipeline"]["blocking_reason_codes"]
     assert "sample_ratio_mismatch" in scenarios["ab_srm_failure"]["pipeline"]["blocking_reason_codes"]
     assert "differential_attrition" in scenarios["ab_differential_attrition"]["pipeline"]["blocking_reason_codes"]
+    assert "diagnostic_failure" in scenarios["ab_baseline_imbalance"]["pipeline"]["blocking_reason_codes"]
+    assert "diagnostic_failure" in scenarios["did_pretrend_violation"]["pipeline"]["blocking_reason_codes"]
     assert all(item["pipeline"]["publication_status"] == "hidden" for item in scenarios.values())
 
 

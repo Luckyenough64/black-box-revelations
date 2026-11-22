@@ -1,7 +1,7 @@
-"""Survival-????????? Black Box Revelations.
+"""Survival-пайплайны Black Box Revelations.
 
-?????? ???????? Kaplan-Meier ? Cox Proportional Hazards ????? ?????? ?
-?????????? diagnostics ??? time-to-event ??????????.
+Модуль отделяет Kaplan-Meier и Cox Proportional Hazards от основного файла и
+содержит диагностики для постановок time-to-event.
 """
 
 from __future__ import annotations
@@ -140,8 +140,15 @@ def _build_cox_pipeline(
     work = df[[duration, event, *covariates]].dropna().copy()
     work[duration] = pd.to_numeric(work[duration], errors="coerce")
     work = work.dropna(subset=[duration])
-    if len(work) < 30 or (work[duration] <= 0).mean() > 0.05:
-        return _stopped_cox_pipeline(duration, event, covariates, "недостаточно строк или некорректная duration")
+    if len(work) < 30:
+        return _stopped_cox_pipeline(duration, event, covariates, "недостаточно строк для Cox-модели")
+    if bool((work[duration] <= 0).any()):
+        return _stopped_cox_pipeline(
+            duration,
+            event,
+            covariates,
+            "duration должна быть строго положительной для каждой строки",
+        )
     event_values = sorted(_safe_unique_values(work[event], dropna=True), key=lambda item: str(item))
     if len(event_values) != 2:
         return _stopped_cox_pipeline(duration, event, covariates, "event должен быть бинарным")
@@ -335,6 +342,13 @@ def _cox_ph_diagnostic(
     x: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Ищет временной тренд остатков Шёнфельда как приближённый PH-тест."""
+    if bool((durations <= 0).any()):
+        return {
+            "calculated": False,
+            "decision": "failed",
+            "reason": "PH-диагностика требует строго положительного времени до события или цензуры.",
+            "rows": [],
+        }
     if not residual_rows or int(statuses.sum()) < 20:
         return {"calculated": False, "decision": "insufficient", "rows": []}
     times = np.log(np.array([row[0] for row in residual_rows], dtype=float))

@@ -8,6 +8,7 @@ import pandas as pd
 import black_box_revelations as bbr
 from black_box_revelations import reveal_dataframe
 from black_box_revelations_contracts import GovernanceContract, MethodSupportContract, ResearchContext
+from black_box_revelations_governance import INFERENTIAL_RESULT_FIELDS
 from ideal_research_scenarios import ADVERSARIAL_SCENARIOS, SCENARIOS
 
 
@@ -476,6 +477,7 @@ def test_associations_are_limited_and_marked_as_non_causal():
 
     assert report["associations"]
     assert report["associations"][0]["columns"] == ["spend", "revenue"]
+    assert report["associations"][0]["p_value_adjusted_holm"] <= 0.05
     assert "не причинный эффект" in report["associations"][0]["risk_note"]
 
 
@@ -1699,6 +1701,41 @@ def test_did_pipeline_reports_numeric_pretrend_diagnostic():
     assert pipeline["metrics"]["pretrend"]["decision"] in {"ok", "warning", "insufficient"}
 
 
+def test_did_hides_effect_when_parallel_trends_diagnostic_fails():
+    frame = ADVERSARIAL_SCENARIOS["did_pretrend_violation"]()
+
+    pipeline = next(
+        item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "did"
+    )
+
+    assert pipeline["metrics"]["pretrend"]["decision"] == "warning"
+    assert pipeline["status"] == "stopped"
+    assert pipeline["result_publication"]["status"] == "hidden"
+    assert pipeline["effect_published"] is False
+    assert "diagnostic_failure" in pipeline["blocking_reason_codes"]
+
+
+def test_did_pretrend_uses_outcome_scale_instead_of_near_zero_slope_ratio():
+    dates = pd.date_range("2026-01-01", periods=24, freq="D")
+    x = np.arange(len(dates), dtype=float)
+    noise = np.sin(x)
+    noise = noise - np.polyval(np.polyfit(x, noise, 1), x)
+    rows = []
+    for group, drift in (("control", 0.0), ("treated", 1e-6)):
+        for date, value in zip(dates, noise + drift * x):
+            rows.append({"_group": group, "date": date, "outcome": value})
+
+    diagnostic = bbr._did_pretrend_diagnostic(
+        pd.DataFrame(rows),
+        "date",
+        "outcome",
+        dates.max() + pd.Timedelta(days=1),
+    )
+
+    assert diagnostic["decision"] == "ok"
+    assert diagnostic["standardized_slope_gap"] < 0.01
+
+
 def test_did_pipeline_published_estimate_matches_cluster_uncertainty_estimand():
     report = reveal_dataframe(SCENARIOS["ideal_did"]())
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "did")
@@ -2344,11 +2381,59 @@ def test_confirmatory_metric_families_are_separated_before_correction():
 
     assert audit["primary_tests_count"] >= 1
     assert audit["secondary_tests_count"] >= 0
-    assert audit["guardrail_tests_count"] >= 0
+    assert audit["guardrail_tests_count"] >= 1
     assert audit["confirmatory_tests_count"] == (
         audit["primary_tests_count"]
         + audit["secondary_tests_count"]
         + audit["guardrail_tests_count"]
+    )
+    pipeline = next(item for item in report["research_pipelines"] if item["id"] == "ab-test")
+    guardrail_rows = pipeline["metrics"]["guardrail_audit"]["comparisons"]
+    assert all(row["multiple_testing_family"] == "confirmatory_guardrail" for row in guardrail_rows)
+    primary_rows = [row for row in pipeline["result_table"] if row.get("p_value") is not None]
+    assert all(row["multiple_testing_family"] == "confirmatory_primary" for row in primary_rows)
+
+
+def test_stopped_pipeline_diagnostics_do_not_enter_multiple_testing_family():
+    pipeline = {
+        "id": "stopped-model",
+        "method": "OLS",
+        "status": "stopped",
+        "claim_type": "predictive",
+        "question": "Тестовая остановка",
+        "sample_size": 100,
+        "metrics": {
+            "coefficient_audit": [{"term": "x", "coef": 2.0, "p_value": 0.001}],
+            "primary_coefficient_stability": {"p_value": 0.002},
+        },
+        "result_table": [],
+        "diagnostic_result_table": [{"term": "x", "coef": 2.0, "p_value": 0.001}],
+        "result_publication": {"status": "hidden"},
+        "interpretation": {
+            "computed_result": "Модель остановлена.",
+            "allowed_conclusions": ["Можно изучить причину остановки."],
+            "forbidden_conclusions": ["Нельзя интерпретировать коэффициент."],
+            "next_decision_steps": [],
+        },
+        "research_specification": {"outcome": "y"},
+    }
+    governed = bbr._enforce_result_publication_contract(pipeline)
+    _, audit = bbr._apply_multiple_testing_audit(
+        [governed],
+        [],
+        ResearchContext(outcome="y", primary_method="OLS", analysis_mode="confirmatory"),
+    )
+
+    assert audit["inferential_tests_count"] == 0
+    assert audit["confirmatory_tests_count"] == 0
+    assert governed["chart"] == []
+    assert all(
+        not (INFERENTIAL_RESULT_FIELDS & set(row))
+        for row in governed["diagnostic_result_table"]
+    )
+    assert all(
+        not (INFERENTIAL_RESULT_FIELDS & set(row))
+        for row in governed["metrics"]["coefficient_audit"]
     )
 
 
@@ -2952,6 +3037,20 @@ def test_cox_pipeline_stops_interpretation_when_ph_diagnostic_fails():
     assert pipeline["calculation_status"] == "stopped"
     assert pipeline["metrics"]["coefficients_interpretable"] is False
     assert all("hazard_ratio" not in row for row in pipeline["result_table"])
+
+
+def test_cox_stops_when_event_has_zero_duration():
+    frame = SCENARIOS["ideal_survival"]().copy()
+    event_row = frame.index[frame["churn_event"] == 1][0]
+    frame.loc[event_row, "duration_days"] = 0.0
+
+    pipeline = next(
+        item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "cox"
+    )
+
+    assert pipeline["status"] == "stopped"
+    assert pipeline["result_publication"]["status"] == "hidden"
+    assert any("положитель" in reason for reason in pipeline["blocking_reasons"])
 
 
 def test_kaplan_meier_is_featured_before_cox():
@@ -3559,6 +3658,146 @@ def test_rd_reports_density_balance_near_cutoff():
     assert density["decision"] in {"ok", "warning"}
 
 
+def test_rd_accepts_numeric_cutoff_from_research_context():
+    frame = SCENARIOS["ideal_rd"]().drop(columns=["threshold_cutoff"])
+    report = reveal_dataframe(
+        frame,
+        research_context={
+            "outcome": "target_metric",
+            "running_variable": "eligibility_score",
+            "rd_cutoff": 0.0,
+        },
+    )
+    pipeline = next(item for item in report["research_pipelines"] if item["id"] == "rd-local-linear")
+
+    assert pipeline["metrics"]["cutoff"] == 0.0
+    assert pipeline["metrics"]["cutoff_source"] == "research_context"
+
+
+def test_research_context_rechecks_derived_treatment_conflict():
+    frame = pd.DataFrame(
+        {
+            "metric_a": np.arange(100, dtype=float),
+            "metric_a_low_flag": (np.arange(100) < 50).astype(int),
+            "baseline": np.linspace(0.0, 1.0, 100),
+        }
+    )
+    report = reveal_dataframe(
+        frame,
+        research_context={"outcome": "metric_a", "treatment": "metric_a_low_flag"},
+    )
+
+    conflicts = report["auto_roles"]["role_conflicts"]
+    assert any(item["column"] == "metric_a_low_flag" for item in conflicts)
+    assert any("derived_from_outcome" in item["roles"] for item in conflicts)
+
+
+def test_ab_confidence_interval_respects_research_context_alpha():
+    frame = SCENARIOS["ideal_ab"]()
+    default_report = reveal_dataframe(frame)
+    strict_report = reveal_dataframe(frame, research_context={"alpha": 0.01})
+    default_pipeline = next(item for item in default_report["research_pipelines"] if item["id"] == "ab-test")
+    strict_pipeline = next(item for item in strict_report["research_pipelines"] if item["id"] == "ab-test")
+    assert strict_pipeline["uncertainty"]["confidence_level"] == 0.99
+    assert (
+        strict_pipeline["metrics"]["ci_high"] - strict_pipeline["metrics"]["ci_low"]
+        > default_pipeline["metrics"]["ci_high"] - default_pipeline["metrics"]["ci_low"]
+    )
+
+
+def test_ab_baseline_imbalance_lowers_verdict_and_score():
+    frame = SCENARIOS["ideal_ab"]().copy()
+    clean = next(
+        item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "ab-test"
+    )
+    frame = ADVERSARIAL_SCENARIOS["ab_baseline_imbalance"]()
+    imbalanced = next(
+        item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "ab-test"
+    )
+
+    assert imbalanced["metrics"]["baseline_balance"]["decision"] in {"warning", "failed"}
+    assert imbalanced["score"] < clean["score"]
+    assert imbalanced["status"] in {"draft", "stopped"}
+    assert imbalanced["result_publication"]["status"] != "published"
+    assert "diagnostic_failure" in imbalanced["blocking_reason_codes"]
+
+
+def test_experiment_like_column_name_does_not_confirm_randomization():
+    frame = pd.DataFrame(
+        {
+            "user_id": [f"u{index}" for index in range(200)],
+            "experiment_group": [0] * 100 + [1] * 100,
+            "conversion": ([0, 1] * 50) + ([1, 0] * 50),
+        }
+    )
+
+    pipeline = next(
+        item for item in reveal_dataframe(frame)["research_pipelines"] if item["id"] == "ab-test"
+    )
+
+    evidence = pipeline["metrics"]["randomization_design"]
+    assert evidence["source"] == "name_heuristic"
+    assert evidence["confirmed"] is False
+    assert pipeline["calculation_status"] == "draft"
+
+
+def test_propensity_and_dml_exclude_outcome_derived_controls():
+    frame = SCENARIOS["ideal_dml_dr"]().copy()
+    frame["revenue"] = frame["target_metric"] * 100.0
+    report = reveal_dataframe(
+        frame,
+        research_context={
+            "outcome": "target_metric",
+            "treatment": "feature_flag",
+            "controls": ["revenue", "baseline_score", "previous_activity", "age"],
+        },
+    )
+    pipelines = {
+        item["id"]: item
+        for item in report["research_pipelines"]
+        if item["id"] in {"dml-partial-linear", "propensity", "iptw-estimate", "dr-aipw"}
+    }
+
+    assert pipelines
+    for pipeline in pipelines.values():
+        assert "revenue" not in pipeline["metrics"].get("controls", [])
+        assert "revenue" in pipeline["metrics"].get("blocked_controls", {})
+
+
+def test_small_wide_noise_does_not_emit_strong_associations():
+    generator = np.random.default_rng(20261122)
+    frame = pd.DataFrame(
+        generator.normal(size=(40, 40)),
+        columns=[f"metric_{index}" for index in range(40)],
+    )
+
+    report = reveal_dataframe(frame)
+
+    assert report["associations"] == []
+
+
+def test_panel_design_stops_cross_sectional_observational_estimators():
+    report = reveal_dataframe(SCENARIOS["ideal_did"]())
+    affected = [
+        pipeline
+        for pipeline in report["research_pipelines"]
+        if pipeline["method"]
+        in {
+            "Propensity Score Matching",
+            "IPTW",
+            "Doubly Robust Estimator",
+            "Double Machine Learning",
+        }
+    ]
+
+    assert affected
+    assert all(pipeline["status"] == "stopped" for pipeline in affected)
+    assert all(
+        any("панел" in reason.lower() for reason in pipeline["blocking_reasons"])
+        for pipeline in affected
+    )
+
+
 def test_dr_and_dml_pipelines_calculate_effects_but_remain_causal_candidates():
     report = reveal_dataframe(SCENARIOS["ideal_dml_dr"]())
     pipelines = {item["id"]: item for item in report["research_pipelines"]}
@@ -3749,7 +3988,7 @@ def test_reveal_dataframe_report_is_json_serializable():
     json.dumps(report, ensure_ascii=False)
 
 
-def test_dml_stops_when_controls_are_rank_deficient():
+def test_dml_removes_rank_deficient_duplicate_control_before_fit():
     rows = []
     for index in range(260):
         x = index % 13
@@ -3766,8 +4005,11 @@ def test_dml_stops_when_controls_are_rank_deficient():
     report = reveal_dataframe(pd.DataFrame(rows))
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "dml-partial-linear")
 
-    assert pipeline["status"] == "stopped"
-    assert "вырождена" in pipeline["blocking_reasons"][0]
+    assert pipeline["status"] != "stopped"
+    assert pipeline["calculation_status"] == "ready"
+    assert pipeline["metrics"]["controls"] == ["baseline_score", "age"]
+    blocked = pipeline["metrics"]["blocked_controls"]
+    assert "дублирует" in blocked["previous_activity"]
 
 
 def test_adversarial_causal_scenarios_stop_expected_pipelines_and_hide_results():

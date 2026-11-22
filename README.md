@@ -218,6 +218,7 @@ ITS, Synthetic Control, DML и регрессий лежит в [RESEARCH_CONTEX
 | `duration`, `event` | Для Kaplan-Meier/Cox: длительность наблюдения и бинарный факт события. |
 | `instrument` | Для IV: заранее известный инструмент. Не делает IV валидным сам по себе. |
 | `running_variable` | Для RD: forcing/running variable вокруг порога. |
+| `rd_cutoff` | Для RD: заранее заданное числовое значение порога назначения. |
 | `intervention` | Для DiD/ITS/Synthetic Control: дата, флаг или колонка события/релиза. |
 | `randomization_unit` | Для A/B: единица рандомизации, например `user_id`. |
 | `planned_treatment_share` | Для A/B/SRM: заранее ожидаемая доля treatment-группы, например `0.5`. |

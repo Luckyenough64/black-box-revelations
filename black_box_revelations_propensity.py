@@ -8,7 +8,6 @@ AIPW/DR и частично-линейный DML. Он не импортируе
 from __future__ import annotations
 
 import math
-import re
 from typing import Any
 
 import numpy as np
@@ -21,19 +20,13 @@ from black_box_revelations_causal_common import (
 )
 from black_box_revelations_common import (
     CAUSAL_HEURISTIC_THRESHOLDS,
+    _find_unsafe_predictors,
     _first,
+    _has_recognized_randomization_design,
     _round_float,
     _safe_lstsq,
 )
 from black_box_revelations_table_ops import binary_values_or_none as _binary_treatment_values_or_none
-
-
-def _has_randomization_design(profile: dict[str, Any]) -> bool:
-    """Проверяет, похожи ли данные на явно рандомизированный эксперимент."""
-    return any(
-        re.search(r"(experiment|variant|ab_group|test_group)", str(card["name"]), re.I)
-        for card in profile["column_cards"]
-    )
 
 
 def _fit_linear_predictions(y: np.ndarray, x: np.ndarray, train: np.ndarray, test: np.ndarray) -> np.ndarray:
@@ -45,14 +38,77 @@ def _fit_linear_predictions(y: np.ndarray, x: np.ndarray, train: np.ndarray, tes
     return np.column_stack([np.ones(int(test.sum())), x[test]]) @ beta
 
 
+def _select_safe_numeric_controls(
+    df: pd.DataFrame,
+    profile: dict[str, Any],
+    roles: dict[str, list[str]],
+    outcome: str,
+    treatment: str,
+    *,
+    limit: int = 8,
+) -> tuple[list[str], dict[str, str]]:
+    """Применяет общий leakage-гейт к факторам observational-методов."""
+    candidates = _numeric_controls(
+        profile,
+        roles,
+        {outcome, treatment},
+        limit=max(limit * 2, limit),
+    )
+    blocked = _find_unsafe_predictors(df, outcome, candidates)
+    safe = []
+    for name in candidates:
+        if name in blocked:
+            continue
+        redundant_with = None
+        for selected in safe:
+            pair = df[[name, selected]].apply(pd.to_numeric, errors="coerce").dropna()
+            if len(pair) < 30:
+                continue
+            correlation = pair[name].corr(pair[selected], method="spearman")
+            if pd.notna(correlation) and abs(float(correlation)) >= 0.995:
+                redundant_with = selected
+                break
+        if redundant_with:
+            blocked[name] = f"почти дублирует фактор {redundant_with!r}"
+            continue
+        safe.append(name)
+        if len(safe) >= limit:
+            break
+    return safe, blocked
+
+
+def _panel_design_block_reason(
+    profile: dict[str, Any],
+    roles: dict[str, list[str]],
+) -> str | None:
+    """Останавливает оценщики, которые сейчас игнорируют повторные строки объекта и время."""
+    has_panel_entity = bool(roles.get("panel_entity_candidates"))
+    has_time = bool(roles.get("time_candidates") or profile.get("time_columns"))
+    if has_panel_entity and has_time:
+        return (
+            "Обнаружен панельный дизайн с повторными строками объекта и временем; "
+            "текущий кросс-секционный оценщик игнорирует динамику и не должен конкурировать с DiD."
+        )
+    return None
+
+
 def _build_doubly_robust_pipeline(
     df: pd.DataFrame,
     profile: dict[str, Any],
     roles: dict[str, list[str]],
 ) -> dict[str, Any] | None:
     """Оценивает ATE через AIPW при приемлемом пересечении групп."""
+    panel_reason = _panel_design_block_reason(profile, roles)
+    if panel_reason:
+        return _stopped_causal_pipeline(
+            "Doubly Robust Estimator",
+            "dr-aipw",
+            "Можно ли оценить ATE через AIPW в текущей структуре данных?",
+            panel_reason,
+            {"rows_used": len(df), "panel_design_detected": True},
+        )
     prepared = _prepare_propensity_analysis(df, profile, roles)
-    if not prepared or _has_randomization_design(profile):
+    if not prepared or _has_recognized_randomization_design(profile):
         return None
     work = prepared["work"]
     outcome = prepared["outcome"]
@@ -87,7 +143,16 @@ def _build_doubly_robust_pipeline(
         or prepared["overlap"]["decision"] == "failed"
         or float(prepared["balance_before"]["max_abs_smd"]) > CAUSAL_HEURISTIC_THRESHOLDS["dr_max_initial_smd"]
     )
-    metrics = {"outcome": outcome, "treatment": treatment, "controls": controls, "rows_used": len(work), "propensity_model": prepared["propensity_model"], "overlap": prepared["overlap"], "balance_before": prepared["balance_before"]}
+    metrics = {
+        "outcome": outcome,
+        "treatment": treatment,
+        "controls": controls,
+        "blocked_controls": prepared.get("blocked_controls", {}),
+        "rows_used": len(work),
+        "propensity_model": prepared["propensity_model"],
+        "overlap": prepared["overlap"],
+        "balance_before": prepared["balance_before"],
+    }
     if stopped:
         return _stopped_causal_pipeline("Doubly Robust Estimator", "dr-aipw", question, "AIPW остановлен из-за слабого пересечения групп или неустойчивой propensity-модели.", metrics)
     return {
@@ -123,9 +188,37 @@ def _build_dml_pipeline(
     treatment = _first(roles["treatment_candidates"])
     if not outcome or not treatment or not all(name in profile["numeric_columns"] for name in [outcome, treatment]):
         return None
-    controls = _numeric_controls(profile, roles, {outcome, treatment}, limit=8)
+    panel_reason = _panel_design_block_reason(profile, roles)
+    if panel_reason:
+        return _stopped_causal_pipeline(
+            "Double Machine Learning",
+            "dml-partial-linear",
+            f"Можно ли оценить связь {treatment!r} с {outcome!r} через DML?",
+            panel_reason,
+            {"rows_used": len(df), "outcome": outcome, "treatment": treatment, "panel_design_detected": True},
+        )
+    controls, blocked_controls = _select_safe_numeric_controls(
+        df,
+        profile,
+        roles,
+        outcome,
+        treatment,
+        limit=8,
+    )
     if len(controls) < 2:
-        return None
+        return _stopped_causal_pipeline(
+            "Double Machine Learning",
+            "dml-partial-linear",
+            f"Какова ортогонализованная связь {treatment!r} с {outcome!r}?",
+            "После leakage-проверки осталось меньше двух безопасных факторов сравнения.",
+            {
+                "rows_used": len(df),
+                "outcome": outcome,
+                "treatment": treatment,
+                "controls": controls,
+                "blocked_controls": blocked_controls,
+            },
+        )
     work = df[[outcome, treatment, *controls]].dropna().copy()
     question = f"Какова ортогонализованная связь {treatment!r} с {outcome!r} после учёта наблюдаемых факторов?"
     if len(work) < CAUSAL_HEURISTIC_THRESHOLDS["dml_min_rows"]:
@@ -147,6 +240,7 @@ def _build_dml_pipeline(
         "outcome": outcome,
         "treatment": treatment,
         "controls": controls,
+        "blocked_controls": blocked_controls,
         "rows_used": len(work),
         "folds": 5,
         "nuisance_backend": "linear_ols",
@@ -221,17 +315,23 @@ def _build_propensity_pipeline(
     profile: dict[str, Any],
     roles: dict[str, list[str]],
 ) -> dict[str, Any] | None:
-    if _has_randomization_design(profile):
+    if _has_recognized_randomization_design(profile):
         return None
     outcome = _first(roles["outcome_candidates"])
     treatment = _first(roles["treatment_candidates"])
     if not outcome or not treatment:
         return None
-    controls = [
-        name
-        for name in roles["control_candidates"][:8]
-        if name not in {outcome, treatment} and name in profile["numeric_columns"]
-    ]
+    panel_reason = _panel_design_block_reason(profile, roles)
+    if panel_reason:
+        return _stopped_propensity_pipeline(outcome, treatment, panel_reason)
+    controls, blocked_controls = _select_safe_numeric_controls(
+        df,
+        profile,
+        roles,
+        outcome,
+        treatment,
+        limit=8,
+    )
     if not controls:
         return _stopped_propensity_pipeline(outcome, treatment, "нет числовых факторов сравнения")
 
@@ -295,6 +395,8 @@ def _build_propensity_pipeline(
         "metrics": {
             "treated": int(len(treated)),
             "control": int(len(control)),
+            "controls": controls,
+            "blocked_controls": blocked_controls,
             "max_smd": _round_float(max_smd),
             "weak_overlap": weak_overlap,
         },
@@ -362,12 +464,17 @@ def _prepare_propensity_analysis(
     """Строит общую propensity-модель для PSM и IPTW."""
     outcome = _first(roles["outcome_candidates"])
     treatment = _first(roles["treatment_candidates"])
-    controls = [
-        name
-        for name in roles["control_candidates"][:8]
-        if name not in {outcome, treatment} and name in profile["numeric_columns"]
-    ]
-    if not outcome or not treatment or not controls or outcome not in profile["numeric_columns"]:
+    if not outcome or not treatment or outcome not in profile["numeric_columns"]:
+        return None
+    controls, blocked_controls = _select_safe_numeric_controls(
+        df,
+        profile,
+        roles,
+        outcome,
+        treatment,
+        limit=8,
+    )
+    if not controls:
         return None
     work = df[[outcome, treatment, *controls]].dropna().copy()
     treatment_values = _binary_treatment_values_or_none(work[treatment])
@@ -411,6 +518,7 @@ def _prepare_propensity_analysis(
                 },
                 "overlap": {"calculated": False, "decision": "failed", "support_share": 0.0},
                 "balance_before": _propensity_balance(work, controls),
+                "blocked_controls": blocked_controls,
             }
         if float(np.max(np.abs(new_beta - beta))) < 1e-7:
             beta = new_beta
@@ -437,6 +545,7 @@ def _prepare_propensity_analysis(
         "outcome": outcome,
         "treatment": treatment,
         "controls": controls,
+        "blocked_controls": blocked_controls,
         "treated_value": treated_value,
         "work": work,
         "converged": converged,
@@ -492,13 +601,39 @@ def _weighted_mean_variance(values: pd.Series, weights: pd.Series) -> tuple[floa
     return mean, variance
 
 
+def _hajek_weighted_mean_variance(
+    values: pd.Series | np.ndarray,
+    weights: pd.Series | np.ndarray,
+) -> tuple[float, float]:
+    """Возвращает Hájek-среднее и sandwich-дисперсию оценки этого среднего."""
+    value_array = np.asarray(values, dtype=float)
+    weight_array = np.asarray(weights, dtype=float)
+    total = float(weight_array.sum())
+    if total <= 0 or len(value_array) == 0:
+        return float("nan"), float("nan")
+    mean = float(np.sum(weight_array * value_array) / total)
+    variance = float(
+        np.sum((weight_array ** 2) * ((value_array - mean) ** 2)) / (total ** 2)
+    )
+    return mean, variance
+
+
 def _build_psm_pipeline(
     df: pd.DataFrame,
     profile: dict[str, Any],
     roles: dict[str, list[str]],
 ) -> dict[str, Any] | None:
     """Оценивает ATT подбором ближайшего контроля без возвращения."""
-    if _has_randomization_design(profile):
+    panel_reason = _panel_design_block_reason(profile, roles)
+    if panel_reason:
+        return _stopped_causal_pipeline(
+            "Propensity Score Matching",
+            "psm-estimate",
+            "Можно ли оценить ATT через PSM в текущей структуре данных?",
+            panel_reason,
+            {"rows_used": len(df), "panel_design_detected": True},
+        )
+    if _has_recognized_randomization_design(profile):
         return None
     prepared = _prepare_propensity_analysis(df, profile, roles)
     if not prepared:
@@ -562,6 +697,8 @@ def _build_psm_pipeline(
         "sample_size": int(len(matched)),
         "metrics": {
             "effect": public_effect,
+            "controls": controls,
+            "blocked_controls": prepared.get("blocked_controls", {}),
             "propensity_model": prepared["propensity_model"],
             "overlap": prepared["overlap"],
             "matching": {
@@ -606,7 +743,16 @@ def _build_iptw_pipeline(
     roles: dict[str, list[str]],
 ) -> dict[str, Any] | None:
     """Оценивает ATE с помощью стабилизированных IPTW-весов."""
-    if _has_randomization_design(profile):
+    panel_reason = _panel_design_block_reason(profile, roles)
+    if panel_reason:
+        return _stopped_causal_pipeline(
+            "IPTW",
+            "iptw-estimate",
+            "Можно ли оценить ATE через IPTW в текущей структуре данных?",
+            panel_reason,
+            {"rows_used": len(df), "panel_design_detected": True},
+        )
+    if _has_recognized_randomization_design(profile):
         return None
     prepared = _prepare_propensity_analysis(df, profile, roles)
     if not prepared:
@@ -631,10 +777,16 @@ def _build_iptw_pipeline(
     overlap_failed = prepared["overlap"]["decision"] == "failed"
     stopped = not prepared["converged"] or overlap_failed or max_weight > 20 or ess < 0.25 * len(work) or float(balance_after["max_abs_smd"]) > 0.25
     treated_mask = work["_treated"] == 1
-    treated_mean, treated_var = _weighted_mean_variance(work.loc[treated_mask, outcome].astype(float), weights.loc[treated_mask])
-    control_mean, control_var = _weighted_mean_variance(work.loc[~treated_mask, outcome].astype(float), weights.loc[~treated_mask])
+    treated_mean, treated_mean_variance = _hajek_weighted_mean_variance(
+        work.loc[treated_mask, outcome].astype(float),
+        weights.loc[treated_mask],
+    )
+    control_mean, control_mean_variance = _hajek_weighted_mean_variance(
+        work.loc[~treated_mask, outcome].astype(float),
+        weights.loc[~treated_mask],
+    )
     estimate = treated_mean - control_mean
-    se = math.sqrt(max(treated_var / max(int(treated_mask.sum()), 1) + control_var / max(int((~treated_mask).sum()), 1), 0.0))
+    se = math.sqrt(max(treated_mean_variance + control_mean_variance, 0.0))
     effect = {
         "estimate": _round_float(estimate),
         "ci_low": _round_float(estimate - 1.96 * se),
@@ -664,10 +816,20 @@ def _build_iptw_pipeline(
         "sample_size": int(len(work)),
         "metrics": {
             "effect": public_effect,
+            "controls": controls,
+            "blocked_controls": prepared.get("blocked_controls", {}),
             "propensity_model": prepared["propensity_model"],
             "overlap": prepared["overlap"],
             "weights": {
                 "effective_sample_size": _round_float(ess),
+                "treated_effective_sample_size": _round_float(
+                    float(weights.loc[treated_mask].sum() ** 2)
+                    / max(float((weights.loc[treated_mask] ** 2).sum()), 1e-12)
+                ),
+                "control_effective_sample_size": _round_float(
+                    float(weights.loc[~treated_mask].sum() ** 2)
+                    / max(float((weights.loc[~treated_mask] ** 2).sum()), 1e-12)
+                ),
                 "max_weight": _round_float(max_weight),
                 "p99_weight": _round_float(float(weights.quantile(0.99))),
                 "decision": "failed" if stopped else "ok",
@@ -675,7 +837,12 @@ def _build_iptw_pipeline(
             "balance_before": prepared["balance_before"],
             "balance_after": balance_after,
         },
-        "uncertainty": {"available": True, "method": "Приближённый 95% интервал взвешенной разницы средних", "confidence_level": 0.95},
+        "uncertainty": {
+            "available": not stopped,
+            "method": "95% Hájek sandwich-интервал разницы взвешенных средних",
+            "confidence_level": 0.95 if not stopped else None,
+            "standard_error": _round_float(se) if not stopped else None,
+        },
         "result_table": (
             [{"decision": "остановить", "reason": "IPTW не прошёл overlap, проверку весов, ESS или баланс после взвешивания."}]
             if stopped
@@ -684,5 +851,5 @@ def _build_iptw_pipeline(
         "chart": [{"label": row["control"], "value": abs(float(row["smd"]))} for row in balance_after["rows"]],
         "code": "# IPTW: используйте стабилизированные веса, проверьте ESS, экстремальные веса и SMD после взвешивания.",
         "how_to_read": ["ATE относится к заявленной исходной популяции при выполнении предпосылок.", "Сначала смотрите на веса, ESS и баланс, только затем на оценку эффекта."],
-        "cautions": ["Приближённый интервал не заменяет робастную sandwich-оценку.", "IPTW не устраняет ненаблюдаемое смешение."],
+        "cautions": ["Hájek sandwich-интервал не устраняет неопределённость выбора propensity-модели.", "IPTW не устраняет ненаблюдаемое смешение."],
     }

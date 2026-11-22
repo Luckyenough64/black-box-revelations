@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -134,8 +135,42 @@ def _build_did_pipeline(
         if cluster_uncertainty.get("calculated")
         else did_estimate
     )
-    calculation_stopped = adoption["reversals"] > 0
-    diagnostic_only = bool(adoption["staggered"])
+    failed_diagnostics = [
+        name
+        for name, diagnostic in (
+            ("pre-trend", pretrend),
+            ("placebo-дата", placebo),
+        )
+        if diagnostic.get("decision") == "warning"
+    ]
+    supporting_warnings = (
+        ["event-study до события"]
+        if event_study.get("decision") == "warning"
+        else []
+    )
+    incomplete_diagnostics = [
+        name
+        for name, diagnostic in (("pre-trend", pretrend),)
+        if diagnostic.get("decision") == "insufficient"
+    ]
+    supporting_incomplete = [
+        name
+        for name, diagnostic in (
+            ("event-study до события", event_study),
+            ("placebo-дата", placebo),
+        )
+        if diagnostic.get("decision") == "insufficient"
+    ]
+    blocking_reasons = []
+    if adoption["reversals"] > 0:
+        blocking_reasons.append("Найдены обратные переключения воздействия после его начала.")
+    if failed_diagnostics:
+        blocking_reasons.append(
+            "Не пройдены проверки параллельной динамики: " + ", ".join(failed_diagnostics) + "."
+        )
+    calculation_stopped = bool(blocking_reasons)
+    diagnostic_only = bool(adoption["staggered"] or incomplete_diagnostics)
+    pipeline_status = "stopped" if calculation_stopped else "draft" if diagnostic_only else "ready"
 
     rows = [
         {
@@ -164,15 +199,38 @@ def _build_did_pipeline(
         "id": "did",
         "title": "Исследование: Difference in Differences",
         "method": "Difference in Differences",
-        "status": "stopped" if calculation_stopped else "ready",
+        "status": pipeline_status,
         "calculation_scope": "diagnostic_staggered_did" if adoption["staggered"] else "simple_did_with_diagnostics",
         "effect_estimated": not calculation_stopped and not diagnostic_only,
-        "score": _score_did_pipeline(work, treated_entities, pre_gap),
+        "score": max(
+            0.0,
+            _score_did_pipeline(work, treated_entities, pre_gap)
+            - 35 * len(failed_diagnostics)
+            - 10 * len(supporting_warnings)
+            - 10 * len(incomplete_diagnostics),
+        ),
         "score_reasons": [
             "Найдены объект, время, группа воздействия и числовая целевая метрика.",
             "Есть treated/control и pre/post ячейки.",
             "Это черновая DiD-оценка; для вывода нужна проверка динамики до события.",
+            *blocking_reasons,
+            *(
+                ["Поддерживающая event-study диагностика требует ручной проверки."]
+                if supporting_warnings
+                else []
+            ),
+            *(
+                ["Не все проверки динамики до события доступны: " + ", ".join(incomplete_diagnostics) + "."]
+                if incomplete_diagnostics
+                else []
+            ),
+            *(
+                ["Недоступны поддерживающие проверки: " + ", ".join(supporting_incomplete) + "."]
+                if supporting_incomplete
+                else []
+            ),
         ],
+        "blocking_reasons": blocking_reasons,
         "question": f"Изменился ли {outcome!r} после {treatment!r} сильнее у treated-объектов, чем в контрольной группе?",
         "sample_size": int(len(work)),
         "metrics": {
@@ -191,6 +249,13 @@ def _build_did_pipeline(
             "event_study": event_study,
             "placebo": placebo,
             "cluster_uncertainty": cluster_uncertainty,
+            "diagnostic_gate": {
+                "decision": "failed" if calculation_stopped else "warning" if diagnostic_only else "ok",
+                "failed_checks": failed_diagnostics,
+                "supporting_warnings": supporting_warnings,
+                "incomplete_checks": incomplete_diagnostics,
+                "supporting_incomplete": supporting_incomplete,
+            },
         },
         "uncertainty": {
             "available": bool(cluster_uncertainty["calculated"] and not diagnostic_only),
@@ -339,17 +404,31 @@ def _did_pretrend_diagnostic(
     difference = slopes["treated"] - slopes["control"]
     scale = max(abs(slopes["treated"]), abs(slopes["control"]), 1e-9)
     relative_gap = abs(difference) / scale
+    pre_span_days = max(
+        float((aggregated[time_col].max() - aggregated[time_col].min()).total_seconds() / 86400),
+        1.0,
+    )
+    outcome_scale = float(aggregated[outcome].astype(float).std(ddof=1))
+    standardized_gap = (
+        math.inf
+        if not math.isfinite(outcome_scale) or outcome_scale <= 0
+        else abs(difference) * pre_span_days / outcome_scale
+    )
     return {
         "calculated": True,
-        "decision": "ok" if relative_gap <= 0.25 else "warning",
+        "decision": "ok" if standardized_gap <= 0.25 else "warning",
         "treated_slope": _round_float(slopes["treated"]),
         "control_slope": _round_float(slopes["control"]),
         "slope_difference": _round_float(difference),
         "relative_slope_gap": _round_float(relative_gap),
+        "pre_period_span_days": _round_float(pre_span_days),
+        "pre_outcome_std": _round_float(outcome_scale),
+        "standardized_slope_gap": _round_float(standardized_gap),
+        "threshold": 0.25,
         "reason": (
-            "Линейные наклоны до события похожи."
-            if relative_gap <= 0.25
-            else "Линейные наклоны до события заметно различаются."
+            "Расхождение линейных трендов мало относительно вариации результата до события."
+            if standardized_gap <= 0.25
+            else "Расхождение линейных трендов заметно относительно вариации результата до события."
         ),
     }
 

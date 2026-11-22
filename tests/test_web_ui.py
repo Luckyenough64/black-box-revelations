@@ -51,6 +51,13 @@ def test_web_error_html_escapes_user_controlled_message() -> None:
     assert "&lt;script&gt;" in html
 
 
+def test_inline_markdown_rejects_protocol_relative_links() -> None:
+    html = web._render_inline_markdown("[опасная ссылка](//evil.example/path)")
+
+    assert "href=" not in html
+    assert "опасная ссылка" in html
+
+
 def test_parse_optional_json_object_accepts_empty_value() -> None:
     assert parse_json_object("", "research_context") is None
 

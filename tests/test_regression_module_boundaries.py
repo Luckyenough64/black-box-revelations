@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 import black_box_revelations as bbr
 import black_box_revelations_common as common
@@ -41,6 +42,13 @@ def test_regression_module_allows_direct_ols_design_call():
     assert names == ["const", "group[T.b]", "control"]
     assert main_terms == ["group[T.b]"]
     assert reference == "a"
+
+
+def test_ols_design_rejects_main_factor_with_one_observed_level():
+    work = pd.DataFrame({"group": ["a", "a", "a"], "control": [1.0, 2.0, 3.0]})
+
+    with pytest.raises(ValueError, match="минимум два уровня"):
+        regression._build_ols_design(work, "group", ["control"])
 
 
 def test_inference_row_policy_keeps_small_dataframe_full():

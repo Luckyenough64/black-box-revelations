@@ -1,15 +1,17 @@
-"""HTML/reporting ???? Black Box Revelations.
+"""HTML-отчётность Black Box Revelations.
 
-?????? ?? ??????? ?????????? ? ?? ????????? ???????????????? ???????. ??? ?????? -
-?????????? ??? ????????? report dict ? ?????????? single-file HTML.
+Модуль не запускает статистику и не принимает исследовательских решений. Его задача -
+превратить уже проверенный словарь отчёта в автономный single-file HTML.
 """
 
 from __future__ import annotations
 
+import math
 from html import escape
 from typing import Any
 
 from black_box_revelations_reporting_glossary import GLOSSARY
+from black_box_revelations_common import _llm_status_label
 from black_box_revelations_reporting_styles import html_styles as _html_styles
 from black_box_revelations_reporting_components import (
     _association_row,
@@ -64,17 +66,6 @@ def _report_nav_html() -> str:
 def _tabbed_section(tab: str, html: str) -> str:
     """Помечает блок отчёта вкладкой верхнего уровня."""
     return f'<div class="report-tab-panel" data-report-section="{escape(tab)}">{html}</div>'
-
-
-def _llm_status_label(llm_status: dict[str, Any] | None) -> str:
-    """Возвращает короткий статус LLM-слоя для шапки отчёта."""
-    if not isinstance(llm_status, dict) or not llm_status.get("enabled"):
-        return "не настроена"
-    if not llm_status.get("preflight_ok"):
-        return "preflight failed"
-    if llm_status.get("used_for_markup"):
-        return "preflight ok, разметка получена"
-    return "preflight ok, fallback"
 
 
 def _llm_status_html(llm_status: dict[str, Any] | None) -> str:
@@ -165,8 +156,8 @@ def _multiple_testing_summary_html(multiplicity: dict[str, Any]) -> str:
         '<div class="mini-metrics">'
         f'<div class="mini-metric"><strong>Поправка для поиска</strong>: {escape(correction)}</div>'
         f'<div class="mini-metric"><strong>Подтверждающая поправка</strong>: {escape(confirmatory_correction)}</div>'
-        f'<div class="mini-metric"><strong>Минимальный сырой p-value</strong>: {escape(str(raw_min))}</div>'
-        f'<div class="mini-metric"><strong>Минимальный скорректированный p-value</strong>: {escape(str(adjusted_min))}</div>'
+        f'<div class="mini-metric"><strong>Минимальный сырой p-value</strong>: {escape(_format_p_value(raw_min))}</div>'
+        f'<div class="mini-metric"><strong>Минимальный скорректированный p-value</strong>: {escape(_format_p_value(adjusted_min))}</div>'
         "</div>"
         '<p class="muted">Минимальный p-value по автоматическому поиску не является самостоятельным доказательством. Он оставлен только как диагностическая деталь аудита.</p>'
         "</details>"
@@ -179,6 +170,21 @@ def _multiple_testing_summary_html(multiplicity: dict[str, Any]) -> str:
         f"{details}"
         "</div>"
     )
+
+
+def _format_p_value(value: Any) -> str:
+    """Форматирует малые p-value без вводящего в заблуждение нуля."""
+    if value is None:
+        return "нет"
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(numeric):
+        return "нет"
+    if numeric < 0.0001:
+        return "< 0.0001"
+    return f"{numeric:.4f}".rstrip("0").rstrip(".")
 
 
 def format_html_report(

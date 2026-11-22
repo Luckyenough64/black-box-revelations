@@ -27,6 +27,17 @@ def make_ideal_did_dataframe() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def make_did_pretrend_violation_dataframe() -> pd.DataFrame:
+    """Нарушает параллельную динамику до события при сохранении формы DiD-панели."""
+    frame = make_ideal_did_dataframe().copy()
+    treated_units = set(frame.loc[frame["feature_flag"] == 1, "unit_id"])
+    event_date = frame.loc[frame["feature_flag"] == 1, "day"].min()
+    pre_mask = frame["unit_id"].isin(treated_units) & (frame["day"] < event_date)
+    pre_index = (frame.loc[pre_mask, "day"] - frame.loc[pre_mask, "day"].min()).dt.days
+    frame.loc[pre_mask, "target_metric"] += pre_index.to_numpy(dtype=float) * 8.0
+    return frame
+
+
 def make_ideal_staggered_did_dataframe() -> pd.DataFrame:
     rows = []
     for unit in range(40):
@@ -360,6 +371,13 @@ def make_ab_srm_failure_dataframe() -> pd.DataFrame:
     )
 
 
+def make_ab_baseline_imbalance_dataframe() -> pd.DataFrame:
+    """Создаёт сильный дисбаланс признака до эксперимента между группами."""
+    frame = make_ideal_ab_dataframe().copy()
+    frame["pre_activity"] = frame["pre_activity"] + frame["experiment_group"] * 100.0
+    return frame
+
+
 def make_ab_differential_attrition_dataframe() -> pd.DataFrame:
     """Создаёт эксперимент с существенно разной потерей результата по группам."""
     rows = 240
@@ -418,6 +436,7 @@ SCENARIOS = {
 
 
 ADVERSARIAL_SCENARIOS = {
+    "did_pretrend_violation": make_did_pretrend_violation_dataframe,
     "weak_iv": make_weak_iv_dataframe,
     "one_sided_rd": make_one_sided_rd_dataframe,
     "short_post_its": make_short_post_its_dataframe,
@@ -425,6 +444,7 @@ ADVERSARIAL_SCENARIOS = {
     "dml_without_residual_treatment_variance": make_dml_without_residual_treatment_variance_dataframe,
     "poor_overlap_dr": make_poor_overlap_dr_dataframe,
     "ab_srm_failure": make_ab_srm_failure_dataframe,
+    "ab_baseline_imbalance": make_ab_baseline_imbalance_dataframe,
     "ab_differential_attrition": make_ab_differential_attrition_dataframe,
 }
 

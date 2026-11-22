@@ -2,11 +2,42 @@ import json
 
 from black_box_revelations_llm import (
     StaticLLMProvider,
+    _openai_compatible_text,
     build_dataframe_markup_prompt,
     extract_json,
     parse_llm_json_response,
     redact_public_text,
 )
+
+
+def test_openai_compatible_provider_falls_back_to_chat_completions():
+    class FailingResponses:
+        def create(self, **kwargs):
+            raise RuntimeError("responses endpoint is unavailable")
+
+    class Message:
+        content = '{"ok": true}'
+
+    class Choice:
+        message = Message()
+
+    class Completions:
+        def create(self, **kwargs):
+            return type("Response", (), {"choices": [Choice()]})()
+
+    client = type(
+        "Client",
+        (),
+        {
+            "responses": FailingResponses(),
+            "chat": type("Chat", (), {"completions": Completions()})(),
+        },
+    )()
+
+    text, transport = _openai_compatible_text(client, "model", "prompt")
+
+    assert text == '{"ok": true}'
+    assert transport == "chat.completions"
 
 
 def test_prompt_uses_aggregated_profile_without_raw_rows():
@@ -61,6 +92,39 @@ def test_prompt_redacts_top_values_before_llm_boundary():
     assert "count" in prompt
     assert "одноразовый пароль" not in prompt
     assert "внутренний клиентский текст" not in prompt
+
+
+def test_prompt_does_not_send_numeric_minimum_or_maximum():
+    profile = {
+        "rows": 100,
+        "columns": 1,
+        "warnings": [],
+        "column_cards": [
+            {
+                "name": "amount",
+                "kind": "numeric",
+                "stats": {
+                    "mean": 10.0,
+                    "std": 2.0,
+                    "min": -987654.321,
+                    "p25": 9.0,
+                    "median": 10.0,
+                    "p75": 11.0,
+                    "max": 987654.321,
+                },
+            }
+        ],
+    }
+
+    prompt = build_dataframe_markup_prompt(
+        profile=profile,
+        roles={"outcome_candidates": ["amount"], "treatment_candidates": []},
+        associations=[],
+    )
+
+    assert "987654.321" not in prompt
+    assert '"min"' not in prompt
+    assert '"max"' not in prompt
 
 
 def test_public_llm_text_redacts_tokens_and_internal_gateways():

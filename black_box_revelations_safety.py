@@ -17,6 +17,7 @@ from black_box_revelations_causal_designs import (
 )
 from black_box_revelations_common import (
     _build_outcome_model,
+    _column_unique_count,
     _dedupe,
     _first,
 )
@@ -25,16 +26,6 @@ from black_box_revelations_methods import (
     method_support_contract as _method_support_contract,
 )
 from black_box_revelations_survival import _find_duration_column, _find_event_column
-
-
-def _column_unique_count(profile: dict[str, Any], name: str | None) -> int:
-    """Возвращает число уникальных значений колонки из готового профиля."""
-    if not name:
-        return 0
-    for card in profile["column_cards"]:
-        if card["name"] == name:
-            return int(card.get("unique", 0))
-    return 0
 
 
 def _column_kind_by_name(profile: dict[str, Any], name: str | None) -> str | None:
