@@ -3486,10 +3486,34 @@ def test_its_uses_stable_terms_real_time_and_hac_uncertainty():
 
 
 def test_its_hides_inference_when_residual_autocorrelation_is_high():
-    report = reveal_dataframe(SCENARIOS["ideal_synthetic_control"]())
+    rows = []
+    residual = 0.0
+    cutoff = pd.Timestamp("2026-03-12")
+    for day in range(120):
+        current_date = pd.Timestamp("2026-01-01") + pd.Timedelta(days=day)
+        innovation = 1.0 if (day // 12) % 2 == 0 else -1.0
+        residual = 0.92 * residual + innovation
+        post = int(current_date >= cutoff)
+        rows.append(
+            {
+                "day": current_date,
+                "campaign_launch": cutoff if post else pd.NaT,
+                "target_metric": 100 + 0.2 * day + 8 * post + residual,
+            }
+        )
+
+    report = reveal_dataframe(
+        pd.DataFrame(rows),
+        research_context={
+            "outcome": "target_metric",
+            "time": "day",
+            "intervention": "campaign_launch",
+        },
+    )
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "its-segmented")
 
     assert pipeline["metrics"]["diagnostics"]["decision"] == "warning"
+    assert abs(pipeline["metrics"]["diagnostics"]["lag1_residual_autocorrelation"]) >= 0.5
     assert pipeline["uncertainty"]["available"] is False
     assert all(row.get("ci_low") is None and row.get("p_value") is None for row in pipeline["result_table"])
 
