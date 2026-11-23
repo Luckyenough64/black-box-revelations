@@ -230,6 +230,12 @@ def test_reveal_dataframe_rejects_nested_treatment_in_user_context_without_crash
     assert report["summary"]["rows"] == len(df)
     assert "Black Box Revelations" in report["html"]
     assert any("ReasonSourceKey" in warning for warning in report["summary"]["warnings"])
+    assert "ReasonSourceKey" not in report["auto_roles"]["treatment_candidates"]
+    assert any(
+        conflict["column"] == "ReasonSourceKey"
+        and "nested_values" in conflict["roles"]
+        for conflict in report["auto_roles"]["role_conflicts"]
+    )
 
 
 def test_reveal_dataframe_skips_group_comparison_for_text_outcome_without_crashing():
@@ -1736,6 +1742,53 @@ def test_did_pretrend_uses_outcome_scale_instead_of_near_zero_slope_ratio():
     assert diagnostic["standardized_slope_gap"] < 0.01
 
 
+def test_did_pretrend_accepts_identical_flat_groups_with_zero_variance():
+    dates = pd.date_range("2026-01-01", periods=8, freq="D")
+    frame = pd.DataFrame(
+        [
+            {"_group": group, "date": date, "outcome": 0.0}
+            for group in ("control", "treated")
+            for date in dates
+        ]
+    )
+
+    diagnostic = bbr._did_pretrend_diagnostic(
+        frame,
+        "date",
+        "outcome",
+        dates.max() + pd.Timedelta(days=1),
+    )
+
+    assert diagnostic["decision"] == "ok"
+    assert diagnostic["standardized_slope_gap"] == 0.0
+
+
+def test_did_pretrend_uses_within_group_scale_despite_large_level_gap():
+    dates = pd.date_range("2026-01-01", periods=10, freq="D")
+    rows = []
+    for index, date in enumerate(dates):
+        common_noise = float(np.sin(index))
+        rows.append({"_group": "control", "date": date, "outcome": 10.0 + common_noise})
+        rows.append(
+            {
+                "_group": "treated",
+                "date": date,
+                "outcome": 1_000.0 + common_noise + index * 0.20,
+            }
+        )
+
+    diagnostic = bbr._did_pretrend_diagnostic(
+        pd.DataFrame(rows),
+        "date",
+        "outcome",
+        dates.max() + pd.Timedelta(days=1),
+    )
+
+    assert diagnostic["decision"] == "warning"
+    assert diagnostic["scale_method"] == "pooled_within_group_std"
+    assert diagnostic["standardized_slope_gap"] > diagnostic["threshold"]
+
+
 def test_did_pipeline_published_estimate_matches_cluster_uncertainty_estimand():
     report = reveal_dataframe(SCENARIOS["ideal_did"]())
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "did")
@@ -2361,6 +2414,32 @@ def test_ab_audits_numeric_and_categorical_guardrail_metrics():
     assert all("p_value_adjusted_holm" in row for row in guardrails["comparisons"])
 
 
+def test_confirmatory_categorical_guardrail_counts_categories_once():
+    df = SCENARIOS["ideal_ab"]().copy()
+    df["quality_bucket"] = [
+        "bad" if (index + group) % 9 == 0 else "good"
+        for index, group in zip(df.index, df["experiment_group"])
+    ]
+    report = reveal_dataframe(
+        df,
+        research_context={
+            "analysis_mode": "confirmatory",
+            "primary_method": "A/B Test",
+            "primary_estimator": "unadjusted_difference",
+            "outcome": "conversion",
+            "treatment": "experiment_group",
+            "guardrail_metrics": ["quality_bucket"],
+        },
+    )
+    pipeline = next(item for item in report["research_pipelines"] if item["id"] == "ab-test")
+    category_count = len(
+        pipeline["metrics"]["guardrail_audit"]["comparisons"][0]["categories"]
+    )
+
+    assert category_count == 2
+    assert report["multiple_testing_audit"]["guardrail_tests_count"] == category_count
+
+
 def test_confirmatory_metric_families_are_separated_before_correction():
     df = SCENARIOS["ideal_ab"]().copy()
     df["revenue"] = 10 + df["conversion"] * 4 + (df.index % 5)
@@ -2953,8 +3032,8 @@ def test_psm_and_iptw_stop_when_propensity_overlap_is_too_weak():
     assert pipelines["psm-estimate"]["calculation_status"] == "stopped"
     assert pipelines["iptw-estimate"]["calculation_status"] == "stopped"
     assert pipelines["iptw-estimate"]["metrics"]["overlap"]["decision"] == "failed"
-    assert pipelines["psm-estimate"]["metrics"]["effect"]["estimate"] is None
-    assert pipelines["iptw-estimate"]["metrics"]["effect"]["estimate"] is None
+    assert "effect" not in pipelines["psm-estimate"]["metrics"]
+    assert "effect" not in pipelines["iptw-estimate"]["metrics"]
 
 
 def test_psm_and_iptw_publish_uncertainty_and_post_adjustment_balance():
@@ -3858,6 +3937,31 @@ def test_every_stopped_pipeline_hides_inferential_results_under_one_contract():
         not any(inferential_fields & set(row) for row in pipeline["result_table"])
         for pipeline in stopped
     )
+
+
+def test_stopped_ab_and_did_remove_effect_metrics_but_keep_safety_diagnostics():
+    ab_report = reveal_dataframe(ADVERSARIAL_SCENARIOS["ab_baseline_imbalance"]())
+    did_report = reveal_dataframe(ADVERSARIAL_SCENARIOS["did_pretrend_violation"]())
+    ab = next(item for item in ab_report["research_pipelines"] if item["id"] == "ab-test")
+    did = next(item for item in did_report["research_pipelines"] if item["id"] == "did")
+
+    assert ab["status"] == did["status"] == "stopped"
+    assert not {
+        "difference",
+        "ci_low",
+        "ci_high",
+        "p_value",
+        "pairwise_comparisons",
+        "cuped",
+    } & set(ab["metrics"])
+    assert not {
+        "did_estimate",
+        "row_weighted_did_estimate",
+        "cluster_uncertainty",
+    } & set(did["metrics"])
+    assert ab["metrics"]["baseline_balance"]["decision"] == "failed"
+    assert "p_value" in ab["metrics"]["srm"]
+    assert did["metrics"]["pretrend"]["decision"] == "warning"
 
 
 def test_heuristic_iv_draft_publishes_estimate_only_with_restricted_interpretation():

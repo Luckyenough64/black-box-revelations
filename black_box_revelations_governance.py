@@ -45,6 +45,18 @@ INFERENTIAL_RESULT_FIELDS = {
 }
 
 
+INFERENTIAL_METRIC_FIELDS = INFERENTIAL_RESULT_FIELDS | {
+    "difference",
+    "standardized_effect",
+    "relative_difference",
+    "pairwise_comparisons",
+    "cuped",
+    "did_estimate",
+    "row_weighted_did_estimate",
+    "cluster_uncertainty",
+}
+
+
 BLOCKING_REASON_RULES = [
     (
         "inconsistent_sequential_history",
@@ -341,7 +353,11 @@ def enforce_result_publication_contract(pipeline: dict[str, Any]) -> dict[str, A
             updated["diagnostic_result_table"] = _redact_inferential_payload(
                 updated["diagnostic_result_table"]
             )
-        metrics = dict(updated.get("metrics") or {})
+        metrics = {
+            key: value
+            for key, value in dict(updated.get("metrics") or {}).items()
+            if key not in INFERENTIAL_METRIC_FIELDS
+        }
         for key in (
             "coefficient_audit",
             "primary_coefficient_stability",

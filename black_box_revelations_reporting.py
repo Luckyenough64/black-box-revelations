@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import math
 from html import escape
 from typing import Any
 
@@ -21,6 +20,7 @@ from black_box_revelations_reporting_components import (
     _column_row,
     _derived_metric_family_summary,
     _glossary_html,
+    _format_p_value,
     _input_contract_html,
     _insight_html,
     _list_html,
@@ -170,21 +170,6 @@ def _multiple_testing_summary_html(multiplicity: dict[str, Any]) -> str:
         f"{details}"
         "</div>"
     )
-
-
-def _format_p_value(value: Any) -> str:
-    """Форматирует малые p-value без вводящего в заблуждение нуля."""
-    if value is None:
-        return "нет"
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    if not math.isfinite(numeric):
-        return "нет"
-    if numeric < 0.0001:
-        return "< 0.0001"
-    return f"{numeric:.4f}".rstrip("0").rstrip(".")
 
 
 def format_html_report(

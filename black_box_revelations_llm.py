@@ -11,8 +11,11 @@ from typing import Any, Protocol
 
 SECRET_OR_INTERNAL_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
-    re.compile(r"(?i)(api[_-]?key|api[_-]?token|bearer)\s*[:=]\s*['\"]?[A-Za-z0-9_.-]{12,}"),
-    re.compile(r"\b[A-Za-z0-9_-]{40,}\b"),
+    re.compile(r"(?i)(api[_-]?key|api[_-]?token|access[_-]?token|token|secret|password|bearer)\s*[:=]\s*['\"]?[A-Za-z0-9_.-]{12,}"),
+    re.compile(
+        r"\b(?=[A-Za-z0-9_-]{40,}\b)(?=[A-Za-z0-9_-]*[a-z])"
+        r"(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+\b"
+    ),
     re.compile(r"https?://[^\s\"']+", re.I),
 )
 

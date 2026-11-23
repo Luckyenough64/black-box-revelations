@@ -193,3 +193,19 @@ def test_multiple_testing_summary_formats_tiny_p_value_as_bound():
 
     assert html.count("&lt; 0.0001") == 2
     assert "p-value</strong>: 0.0" not in html
+
+
+def test_result_table_formats_all_p_value_columns_consistently():
+    html = reporting._result_table_html(
+        [
+            {
+                "metric": "conversion",
+                "p_value": 0.0,
+                "p_value_adjusted_holm": 0.00001,
+                "estimate": 0.12,
+            }
+        ]
+    )
+
+    assert html.count("&lt; 0.0001") == 2
+    assert ">0.0<" not in html

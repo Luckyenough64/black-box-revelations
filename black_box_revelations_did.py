@@ -408,12 +408,15 @@ def _did_pretrend_diagnostic(
         float((aggregated[time_col].max() - aggregated[time_col].min()).total_seconds() / 86400),
         1.0,
     )
-    outcome_scale = float(aggregated[outcome].astype(float).std(ddof=1))
-    standardized_gap = (
-        math.inf
-        if not math.isfinite(outcome_scale) or outcome_scale <= 0
-        else abs(difference) * pre_span_days / outcome_scale
-    )
+    numeric_outcome = aggregated[outcome].astype(float)
+    within_group = numeric_outcome - aggregated.groupby("_group", observed=True)[outcome].transform("mean")
+    outcome_scale = float(within_group.std(ddof=1))
+    if abs(difference) <= 1e-12:
+        standardized_gap = 0.0
+    elif not math.isfinite(outcome_scale) or outcome_scale <= 0:
+        standardized_gap = math.inf
+    else:
+        standardized_gap = abs(difference) * pre_span_days / outcome_scale
     return {
         "calculated": True,
         "decision": "ok" if standardized_gap <= 0.25 else "warning",
@@ -423,6 +426,7 @@ def _did_pretrend_diagnostic(
         "relative_slope_gap": _round_float(relative_gap),
         "pre_period_span_days": _round_float(pre_span_days),
         "pre_outcome_std": _round_float(outcome_scale),
+        "scale_method": "pooled_within_group_std",
         "standardized_slope_gap": _round_float(standardized_gap),
         "threshold": 0.25,
         "reason": (

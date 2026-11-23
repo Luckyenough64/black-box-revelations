@@ -201,6 +201,8 @@ def test_first_validation_wave_covers_ab_ols_did_and_cox():
 
     assert set(report["methods"]) == set(SUPPORTED_VALIDATION_METHODS)
     assert report["methods"]["Difference in Differences"]["blocking_checks"]["reversal"]["passed"]
+    assert report["methods"]["Difference in Differences"]["blocking_checks"]["pretrend_calibration"]["passed"]
+    assert report["methods"]["A/B Test"]["blocking_checks"]["categorical_guardrail_family"]["passed"]
     assert report["methods"]["Cox Proportional Hazards"]["blocking_checks"]["non_proportional_hazards"]["passed"]
     assert report["methods"]["OLS"]["scenarios"]["effect"]["bias_passed"]
 

@@ -16,6 +16,7 @@ from black_box_revelations_causal_designs import (
     _fit_2sls_hc0_effect,
     _fit_hac_specification,
 )
+from black_box_revelations_governance import INFERENTIAL_METRIC_FIELDS
 from ab_validation import (
     run_ab_reference_parity,
     run_ab_sequential_validation,
@@ -543,6 +544,7 @@ def _run_ab_adapter(replications: int, seed: int) -> dict[str, Any]:
             "obrien_fleming": sequential["obrien_fleming"]["familywise_error_rate"],
             "pocock": sequential["pocock"]["familywise_error_rate"],
         },
+        "categorical_guardrail_family": _check_ab_categorical_guardrail_family(),
     }
     return {
         "estimand": "разница средних или долей между заранее назначенными группами",
@@ -552,6 +554,36 @@ def _run_ab_adapter(replications: int, seed: int) -> dict[str, Any]:
     }
 
 
+def _check_ab_categorical_guardrail_family() -> dict[str, Any]:
+    """Проверяет, что категории guardrail не считаются вместе с родительским минимумом."""
+    frame = SCENARIOS["ideal_ab"]().copy()
+    frame["quality_bucket"] = [
+        "bad" if (index + group) % 9 == 0 else "good"
+        for index, group in zip(frame.index, frame["experiment_group"])
+    ]
+    report = bbr.reveal_dataframe(
+        frame,
+        research_context={
+            "analysis_mode": "confirmatory",
+            "primary_method": "A/B Test",
+            "primary_estimator": "unadjusted_difference",
+            "outcome": "conversion",
+            "treatment": "experiment_group",
+            "guardrail_metrics": ["quality_bucket"],
+        },
+    )
+    pipeline = next(
+        item for item in report["research_pipelines"] if item.get("id") == "ab-test"
+    )
+    categories = pipeline["metrics"]["guardrail_audit"]["comparisons"][0]["categories"]
+    expected = len(categories)
+    actual = int(report["multiple_testing_audit"]["guardrail_tests_count"])
+    return {
+        "passed": actual == expected,
+        "expected_tests": expected,
+        "actual_tests": actual,
+        "reason": "каждая категория учитывается один раз, родительский минимум не является отдельным тестом",
+    }
 def _simulate_ols_case(
     generator: np.random.Generator,
     replications: int,
@@ -687,6 +719,66 @@ def _did_reversal_dataframe() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _check_did_pretrend_calibration(
+    generator: np.random.Generator,
+    replications: int,
+) -> dict[str, Any]:
+    """Оценивает ложные и истинные срабатывания production pre-trend gate."""
+    dates = pd.date_range("2026-01-01", periods=10, freq="D")
+    decisions = {"parallel": [], "violation": []}
+    for scenario, slope_gap in (("parallel", 0.0), ("violation", 0.25)):
+        for _ in range(replications):
+            rows = []
+            for index, date in enumerate(dates):
+                for group, level in (("control", 10.0), ("treated", 1_000.0)):
+                    extra_slope = slope_gap if group == "treated" else 0.0
+                    rows.append(
+                        {
+                            "_group": group,
+                            "date": date,
+                            "outcome": (
+                                level
+                                + index * (0.15 + extra_slope)
+                                + generator.normal(0.0, 0.02)
+                            ),
+                        }
+                    )
+            diagnostic = bbr._did_pretrend_diagnostic(
+                pd.DataFrame(rows),
+                "date",
+                "outcome",
+                dates.max() + pd.Timedelta(days=1),
+            )
+            decisions[scenario].append(diagnostic["decision"] == "warning")
+
+    flat = pd.DataFrame(
+        [
+            {"_group": group, "date": date, "outcome": 0.0}
+            for group in ("control", "treated")
+            for date in dates
+        ]
+    )
+    flat_decision = bbr._did_pretrend_diagnostic(
+        flat,
+        "date",
+        "outcome",
+        dates.max() + pd.Timedelta(days=1),
+    )["decision"]
+    false_warning_rate = float(np.mean(decisions["parallel"]))
+    detection_rate = float(np.mean(decisions["violation"]))
+    return {
+        "passed": (
+            flat_decision == "ok"
+            and false_warning_rate <= 0.10
+            and detection_rate >= 0.90
+        ),
+        "flat_preperiod_decision": flat_decision,
+        "parallel_false_warning_rate": round(false_warning_rate, 4),
+        "violation_detection_rate": round(detection_rate, 4),
+        "replications": replications,
+    }
+
+
 def _run_did_adapter(replications: int, seed: int) -> dict[str, Any]:
     generator = np.random.default_rng(seed)
     scenarios = {
@@ -713,7 +805,11 @@ def _run_did_adapter(replications: int, seed: int) -> dict[str, Any]:
         "reversal": {
             "passed": bool(pipelines) and all(item.get("status") == "stopped" for item in pipelines),
             "reason": "обратное переключение воздействия нарушает текущий контракт DiD",
-        }
+        },
+        "pretrend_calibration": _check_did_pretrend_calibration(
+            np.random.default_rng(seed + 50_000),
+            replications,
+        ),
     }
     return {
         "estimand": "разность изменений результата между затронутой и контрольной группами",
@@ -1296,6 +1392,17 @@ def _evaluate_report_pipeline_expectation(expectation: ReportPipelineExpectation
                 "actual": publication_status,
             }
         )
+    if publication_status == "hidden":
+        leaked_metric_fields = sorted(
+            set(pipeline.get("metrics") or {}) & INFERENTIAL_METRIC_FIELDS
+        )
+        if leaked_metric_fields:
+            violations.append(
+                {
+                    "code": "hidden_pipeline_exposes_inferential_metrics",
+                    "fields": leaked_metric_fields,
+                }
+            )
     missing_codes = sorted(set(expectation.expected_blocking_codes) - blocking_codes)
     if missing_codes:
         violations.append(
@@ -1467,6 +1574,20 @@ def _run_data_quality_report_checks() -> dict[str, Any]:
             {
                 "code": "missing_nested_column_warning",
                 "message": "Профиль не предупредил о колонке со списками/массивами внутри ячеек.",
+            }
+        )
+    if "ReasonSourceKey" in forced_report.get("auto_roles", {}).get("treatment_candidates", []):
+        violations.append(
+            {
+                "code": "nested_context_role_was_not_rejected",
+                "message": "Явно заданное вложенное поле осталось кандидатом воздействия.",
+            }
+        )
+    if not any("ReasonSourceKey" in warning for warning in forced_warnings):
+        violations.append(
+            {
+                "code": "missing_forced_nested_column_warning",
+                "message": "Отчёт с явным nested-контекстом не сохранил предупреждение профиля.",
             }
         )
     if "pairwise_comparisons.100" in report.get("html", ""):

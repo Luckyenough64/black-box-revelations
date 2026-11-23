@@ -140,6 +140,15 @@ def test_public_llm_text_redacts_tokens_and_internal_gateways():
     assert "[redacted]" in text
 
 
+def test_public_llm_text_keeps_long_non_secret_identifier():
+    identifier = "deterministic_capped_sample_for_large_inference"
+
+    text = redact_public_text(f"column={identifier}")
+
+    assert identifier in text
+    assert "[redacted]" not in text
+
+
 def test_static_provider_preflight_is_available_without_network_call():
     provider = StaticLLMProvider({"insights": []})
 

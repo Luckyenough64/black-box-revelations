@@ -3,11 +3,34 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from html import escape
 from typing import Any
 
 from black_box_revelations_methods import METHOD_LIBRARY_LINKS
+
+
+def _format_p_value(value: Any) -> str:
+    """Форматирует малые p-value без вводящего в заблуждение нуля."""
+    if value is None:
+        return "нет"
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(numeric):
+        return "нет"
+    if numeric < 0.0001:
+        return "< 0.0001"
+    return f"{numeric:.4f}".rstrip("0").rstrip(".")
+
+
+def _result_cell_text(column: Any, value: Any) -> str:
+    """Применяет единый формат к p-value во всех таблицах результата."""
+    if "p_value" in str(column).lower():
+        return _format_p_value(value)
+    return "" if value is None else str(value)
 
 
 def _glossary_html(report: dict[str, Any], glossary: list[tuple[tuple[str, ...], str, str]]) -> str:
@@ -966,7 +989,10 @@ def _result_table_html(rows: list[dict[str, Any]]) -> str:
         + "</tr></thead><tbody>"
         + "".join(
             "<tr>"
-            + "".join(f"<td>{escape(str(row.get(column, '')))}</td>" for column in columns)
+            + "".join(
+                f"<td>{escape(_result_cell_text(column, row.get(column)))}</td>"
+                for column in columns
+            )
             + "</tr>"
             for row in rows
         )

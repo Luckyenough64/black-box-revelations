@@ -575,3 +575,22 @@ Reliability-смысл шага: визуальный слой стал пров
 Reliability-смысл шага: LLM и deterministic-навигация стали объяснимыми для пользователя.
 Отчёт показывает не только рекомендацию, но и происхождение вопроса, разрешённую
 интерпретацию и следующий data collection шаг.
+
+## Завершённый этап: safety edge hardening перед 0.3
+
+- DiD pre-trend получил pooled within-group scale и корректную обработку полностью
+  плоского pre-period.
+- Governance удаляет effect metrics из всех остановленных пайплайнов, сохраняя
+  только диагностические доказательства решения.
+- Категориальные A/B guardrails не дублируют родительский minimum p-value в
+  confirmatory Holm-family.
+- Явные nested-роли из `research_context` отклоняются до method routing.
+- Result tables используют единое отображение малых p-value.
+- Method Validation Harness проверяет DiD pre-trend на повторных симуляциях и
+  точный размер семейства категориального A/B guardrail.
+- Report Validation Harness проверяет отсутствие inferential metrics у каждого
+  скрытого adversarial-пайплайна и явный nested-context путь.
+
+Следующий крупный этап остаётся архитектурным: миграция runtime-модулей в
+`src/black_box_revelations/` с compatibility-слоем и проверкой wheel/sdist в чистом
+окружении. Новые методы до завершения этой миграции не добавляются.

@@ -663,6 +663,7 @@ def _apply_research_context(
     """Ставит явные роли первыми, сохраняя конфликты и диагностические проверки."""
     updated = {key: list(value) for key, value in roles.items()}
     cards = {str(card["name"]): card for card in profile["column_cards"]}
+    conflicts = list(input_contract["research_context"]["conflicts"])
     role_mapping = {
         "outcome": "outcome_candidates",
         "treatment": "treatment_candidates",
@@ -672,8 +673,21 @@ def _apply_research_context(
     for context_field, role_key in role_mapping.items():
         column = getattr(context, context_field)
         if column:
+            if cards[str(column)].get("has_nested_values"):
+                updated[role_key] = [name for name in updated[role_key] if name != str(column)]
+                conflicts.append(
+                    {
+                        "column": str(column),
+                        "roles": [context_field, "nested_values"],
+                        "reason": (
+                            f"Явная роль {context_field!r} ссылается на вложенное поле "
+                            f"{column!r}; поле исключено до нормализации в плоские признаки."
+                        ),
+                    }
+                )
+                continue
             updated[role_key] = _dedupe([str(column), *updated[role_key]])
-    if context.entity:
+    if context.entity and not cards[str(context.entity)].get("has_nested_values"):
         card = next(card for card in profile["column_cards"] if card["name"] == context.entity)
         if card["is_repeated_entity"]:
             updated["panel_entity_candidates"] = _dedupe(
@@ -684,11 +698,24 @@ def _apply_research_context(
         explicit_controls = [
             name
             for name in context.controls
-            if name not in excluded and cards[name].get("measurement_stage") != "post"
+            if name not in excluded
+            and cards[name].get("measurement_stage") != "post"
+            and not cards[name].get("has_nested_values")
         ]
         updated["control_candidates"] = _dedupe([*explicit_controls, *updated["control_candidates"]])
-    conflicts = list(input_contract["research_context"]["conflicts"])
     for name in context.controls:
+        if cards[name].get("has_nested_values"):
+            conflicts.append(
+                {
+                    "column": name,
+                    "roles": ["control", "nested_values"],
+                    "reason": (
+                        f"Явный control {name!r} содержит вложенные значения и исключён "
+                        "до нормализации в плоские признаки."
+                    ),
+                }
+            )
+            continue
         if cards[name].get("measurement_stage") == "post":
             conflicts.append(
                 {
@@ -3114,7 +3141,10 @@ def _collect_nested_p_values(
             p_value = float(raw)
         except (TypeError, ValueError):
             p_value = math.nan
-        if math.isfinite(p_value) and 0 <= p_value <= 1:
+        has_category_children = bool(
+            isinstance(value.get("categories"), list) and value.get("categories")
+        )
+        if math.isfinite(p_value) and 0 <= p_value <= 1 and not has_category_children:
             diagnostic_tokens = {
                 "srm",
                 "diagnostics",

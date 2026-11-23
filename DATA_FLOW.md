@@ -990,3 +990,22 @@ profile + roles + associations
   дублирующие факторы. На панели эти оценщики останавливаются в пользу продольного дизайна.
 - `LLM`: передаются схема, безопасные агрегаты и квантили без top values и без
   числовых min/max; статистические решения по-прежнему принимаются локально.
+
+## Остаточные защитные границы перед 0.3
+
+```text
+research_context
+  -> проверка плоской структуры явных ролей
+  -> nested/list-like роль исключается и становится role_conflict
+
+method result
+  -> обязательные diagnostics
+  -> status / publication governance
+  -> если stopped: удалить effect metrics, сохранить safety evidence
+  -> multiple-testing audit только по допустимым проверкам
+  -> единое HTML-форматирование p-value
+```
+
+Категориальный A/B guardrail передаёт в multiple-testing family p-value категорий,
+но не дублирует их родительским минимумом. DiD pre-trend масштабируется по вариации
+внутри групп, а не по разнице их базовых уровней.
