@@ -291,40 +291,39 @@ def _fit_cox_partial_likelihood(
 ) -> dict[str, Any]:
     """Оценивает Cox PH через частичное правдоподобие с Breslow ties."""
     beta = np.zeros(x.shape[1], dtype=float)
-    event_times = np.unique(durations[statuses == 1])
+    # При совпадениях времени берём конец блока, включая цензуру в тот же момент.
+    order = np.argsort(-durations, kind="stable")
+    times = durations[order]
+    z = x[order]
+    events = np.flatnonzero(statuses[order] == 1)
+    ends = np.searchsorted(-times, -times[events], side="right") - 1
     converged = False
-    information = np.eye(x.shape[1])
-    residual_rows: list[tuple[float, np.ndarray]] = []
+
+    def moments(coefficients):
+        weights = np.exp(np.clip(z @ coefficients, -30, 30))
+        mass = np.cumsum(weights)[ends]
+        means = np.empty((len(events), z.shape[1]))
+        for j in range(z.shape[1]):
+            means[:, j] = np.cumsum(weights * z[:, j])[ends] / mass
+        return weights, mass, means
+
     for iteration in range(1, 61):
-        gradient = np.zeros(x.shape[1], dtype=float)
-        information = np.zeros((x.shape[1], x.shape[1]), dtype=float)
-        for time in event_times:
-            risk = durations >= time
-            events = (durations == time) & (statuses == 1)
-            event_count = int(events.sum())
-            exp_eta = np.exp(np.clip(x[risk] @ beta, -30, 30))
-            s0 = float(exp_eta.sum())
-            if s0 <= 0:
-                continue
-            s1 = (x[risk] * exp_eta[:, None]).sum(axis=0)
-            s2 = np.einsum("i,ij,ik->jk", exp_eta, x[risk], x[risk])
-            mean = s1 / s0
-            gradient += x[events].sum(axis=0) - event_count * mean
-            information += event_count * (s2 / s0 - np.outer(mean, mean))
+        weights, mass, means = moments(beta)
+        gradient = (z[events] - means).sum(axis=0)
+        information = np.empty((len(beta), len(beta)))
+        for j in range(len(beta)):
+            for k in range(j + 1):
+                second = np.cumsum(weights * z[:, j] * z[:, k])[ends] / mass
+                information[j, k] = information[k, j] = (second - means[:, j] * means[:, k]).sum()
         step = np.linalg.pinv(information) @ gradient
-        beta = beta + step
-        if float(np.max(np.abs(step))) < 1e-7:
+        beta += step
+        if np.max(np.abs(step)) < 1e-7:
             converged = True
             break
-    covariance = np.linalg.pinv(information)
-    std_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
-    for time in event_times:
-        risk = durations >= time
-        events = np.flatnonzero((durations == time) & (statuses == 1))
-        exp_eta = np.exp(np.clip(x[risk] @ beta, -30, 30))
-        mean = (x[risk] * exp_eta[:, None]).sum(axis=0) / max(float(exp_eta.sum()), 1e-12)
-        for index in events:
-            residual_rows.append((float(time), x[index] - mean))
+    std_errors = np.sqrt(np.maximum(np.diag(np.linalg.pinv(information)), 0.0))
+    _, _, means = moments(beta)
+    ascending = np.argsort(times[events], kind="stable")
+    residual_rows = np.column_stack((times[events], z[events] - means))[ascending]
     return {
         "beta": beta,
         "std_errors": std_errors,
@@ -337,7 +336,7 @@ def _fit_cox_partial_likelihood(
 def _cox_ph_diagnostic(
     durations: np.ndarray,
     statuses: np.ndarray,
-    residual_rows: list[tuple[float, np.ndarray]] | None,
+    residual_rows: np.ndarray | list[tuple[float, np.ndarray]] | None,
     covariates: list[str],
     x: np.ndarray | None = None,
 ) -> dict[str, Any]:
@@ -349,10 +348,14 @@ def _cox_ph_diagnostic(
             "reason": "PH-диагностика требует строго положительного времени до события или цензуры.",
             "rows": [],
         }
-    if not residual_rows or int(statuses.sum()) < 20:
+    if residual_rows is None or not len(residual_rows) or int(statuses.sum()) < 20:
         return {"calculated": False, "decision": "insufficient", "rows": []}
-    times = np.log(np.array([row[0] for row in residual_rows], dtype=float))
-    residuals = np.vstack([row[1] for row in residual_rows])
+    if isinstance(residual_rows, np.ndarray):
+        times = np.log(residual_rows[:, 0])
+        residuals = residual_rows[:, 1:]
+    else:
+        times = np.log(np.array([row[0] for row in residual_rows], dtype=float))
+        residuals = np.vstack([row[1] for row in residual_rows])
     rows = []
     failed = False
     for index, name in enumerate(covariates):
@@ -509,13 +512,14 @@ def _stopped_survival_pipeline(duration: str | None, event: str | None, reason: 
 
 def _kaplan_meier_rows(duration: pd.Series, event: pd.Series) -> list[dict[str, Any]]:
     data = pd.DataFrame({"duration": duration.astype(float), "event": event.astype(int)})
-    event_times = sorted(_safe_unique_values(data.loc[data["event"] == 1, "duration"], dropna=True))
+    table = data.groupby("duration", sort=True)["event"].agg(["size", "sum"])
+    table["risk"] = table["size"].iloc[::-1].cumsum().iloc[::-1]
     survival = 1.0
     greenwood_sum = 0.0
     rows: list[dict[str, Any]] = []
-    for time in event_times[:12]:
-        at_risk = int((data["duration"] >= time).sum())
-        events = int(((data["duration"] == time) & (data["event"] == 1)).sum())
+    for time, row in table.loc[table["sum"] > 0].head(12).iterrows():
+        at_risk = int(row["risk"])
+        events = int(row["sum"])
         if at_risk <= 0:
             continue
         survival *= 1 - events / at_risk

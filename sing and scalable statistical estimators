@@ -1,0 +1,23 @@
+warning: in the working copy of 'DATA_FLOW.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'black_box_revelations_common.py', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'black_box_revelations_propensity.py', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'black_box_revelations_regression.py', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'black_box_revelations_reporting.py', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'black_box_revelations_safety.py', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'black_box_revelations_survival.py', CRLF will be replaced by LF the next time Git touches it
+ ALGORITHM_SPECIFICATION.md          |  58 [32m+++++++++++++++[m
+ CHANGELOG.md                        |  14 [32m++++[m
+ DATA_FLOW.md                        |  14 [32m++++[m
+ README.md                           |  92 [32m++++++++++++++++++++++[m[31m-[m
+ RESEARCH_CONTEXT.md                 |   7 [32m+[m[31m-[m
+ black_box_revelations.py            | 145 [32m+++++++++++++++++++++[m[31m---------------[m
+ black_box_revelations_common.py     |  18 [32m+++++[m
+ black_box_revelations_profile.py    |   7 [32m+[m[31m-[m
+ black_box_revelations_propensity.py |  15 [32m++[m[31m--[m
+ black_box_revelations_regression.py |  23 [32m++++[m[31m--[m
+ black_box_revelations_reporting.py  |  50 [32m++++++++++++[m[31m-[m
+ black_box_revelations_safety.py     |   7 [32m++[m
+ black_box_revelations_survival.py   |  78 [32m++++++++++[m[31m---------[m
+ pyproject.toml                      |   4 [32m+[m
+ validation_harness.py               | 113 [32m++++++++++++++++++++++++++++[m
+ 15 files changed, 525 insertions(+), 120 deletions(-)

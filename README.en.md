@@ -1,0 +1,116 @@
+# Black Box Revelations
+
+[Русский](README.md) | **English**
+
+## Large tables
+
+Use `from black_box_revelations import plan_resources` and inspect
+`plan_resources(df, memory_budget_mb=8192)` before running. Pass the same budget
+to reveal_dataframe to reject estimates above it. This is a heuristic in MiB,
+not a hard memory cap. Object contents and temporary buffers can exceed it.
+
+Above 500,000 rows, large_data="auto" selects "bounded": full column profiles,
+no full-row duplicate check, primary specification only and expensive methods
+deferred (see resource_plan). "full" restores normal routing, not unlimited
+estimation. Correlations and exploratory logistic/Poisson fits retain their
+100,000-row cap. Larger confirmatory logistic/Poisson fits are deferred.
+Full prediction requires a separate conformal="auto_full" opt-in.
+
+Bounded mode now runs eligible OLS, KM, Cox and IPTW fits, not pair matching.
+Install `.[monitor]` for sampled process RSS (roughly every 50 ms) alongside
+elapsed time in resource_plan → measurements. Short spikes can be missed.
+
+Explore a pandas DataFrame, identify research questions and check which analyses
+the data can support. The report separates descriptive patterns, predictions
+and causal candidates. A regression coefficient alone does not establish causality.
+
+![Report preview](docs/assets/report-preview.svg)
+
+## Quick start
+
+From the repository root with Python 3.10 or later:
+
+```bash
+python -m pip install -e .
+black-box-revelations-web
+```
+
+Open [the local UI](http://127.0.0.1:8765/) or use Python:
+
+```python
+import pandas as pd
+from black_box_revelations import reveal_dataframe
+
+df = pd.read_csv("data.csv")
+report = reveal_dataframe(df, html_path="report.html", progress=True)
+print(report["reliability_summary"])
+```
+
+Use one row per observation and unique column names. Explain ambiguous fields
+with `column_descriptions={"user_id": "Stable account identifier"}`.
+Use `research_context` for structured choices such as outcome, treatment,
+entity and time. These hints do not override safety checks.
+
+## Reading the report
+
+Start with the inferred unit of observation and column roles. Review the
+method safety matrix before interpreting results. A draft needs more checks;
+a blocked method reports diagnostics rather than an interpretable effect.
+Exploratory findings need independent confirmation. The HTML is in Russian.
+
+## Optional model assistance
+
+Install `python -m pip install -e ".[llm]"` to generate questions via an
+OpenAI-compatible endpoint. Without credentials no model is required.
+
+```python
+import os
+
+report = reveal_dataframe(df, api_token=os.environ["LLM_TOKEN"],
+                          llm_gateway=os.environ["LLM_GATEWAY"],
+                          model=os.environ["LLM_MODEL"])
+```
+
+Review column names, descriptions and aggregates before sharing them with
+a provider. Treat generated reports as sensitive.
+
+## Predictive uncertainty
+
+Install `python -m pip install -e ".[conformal]"`. By default, reveal_dataframe(df)
+tries one training-only task before exploration (150–500,000 rows).
+For larger inputs, pass `conformal="auto_full"` to accept higher memory and
+runtime costs without subsampling the prediction branch. It uses
+recognized dates or IDs, otherwise assumes independent rows. Check feature
+availability and split keys. See predictive_uncertainty or prediction_search.
+Pass conformal=None to disable. For manual control, before exploration,
+reserve separate train, calibration and test rows in a column named part.
+
+```python
+from black_box_revelations import ConformalConfig
+
+cfg = ConformalConfig("auto", "cost", ("distance", "weight"), "part",
+                      alpha=0.1, segment="region")
+report = reveal_dataframe(df, conformal=cfg)
+print(report["predictive_uncertainty"])
+```
+
+Use numeric predictors known at prediction time. Auto selects binary logistic
+classification for training labels 0/1 and linear regression for at least ten
+distinct numeric outcomes. Do not use category codes as continuous outcomes.
+Use entity and time to check disjoint units and chronological order. Set
+censored=True for censored durations to block unsupported estimation.
+
+Compare test coverage with interval width or class set size. Marginal coverage
+requires exchangeability and does not guarantee coverage for each segment.
+Optional segment labels are printed for groups of at least 30 test rows.
+The exploratory report sees all rows: never use it to tune this evaluation.
+
+## Development
+
+```bash
+python -m pip install -e ".[dev,conformal]"
+python -m pytest tests -q
+```
+
+[Examples](EXAMPLES.md) · [Research context](RESEARCH_CONTEXT.md) ·
+[Method specification](ALGORITHM_SPECIFICATION.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)

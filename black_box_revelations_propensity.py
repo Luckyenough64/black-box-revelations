@@ -25,6 +25,7 @@ from black_box_revelations_common import (
     _has_recognized_randomization_design,
     _round_float,
     _safe_lstsq,
+    _block_lstsq,
 )
 from black_box_revelations_table_ops import binary_values_or_none as _binary_treatment_values_or_none
 
@@ -141,7 +142,7 @@ def _build_doubly_robust_pipeline(
     stopped = (
         not prepared["converged"]
         or prepared["overlap"]["decision"] == "failed"
-        or float(prepared["balance_before"]["max_abs_smd"]) > CAUSAL_HEURISTIC_THRESHOLDS["dr_max_initial_smd"]
+        or _safe_propensity_balance_smd(prepared["balance_before"]) > CAUSAL_HEURISTIC_THRESHOLDS["dr_max_initial_smd"]
     )
     metrics = {
         "outcome": outcome,
@@ -497,9 +498,7 @@ def _prepare_propensity_analysis(
         probability = 1 / (1 + np.exp(-linear))
         weights = np.maximum(probability * (1 - probability), 1e-6)
         working = linear + (y - probability) / weights
-        weighted_x = design * np.sqrt(weights)[:, None]
-        weighted_y = working * np.sqrt(weights)
-        new_beta = _safe_lstsq(weighted_x, weighted_y)
+        new_beta = _block_lstsq(design, working, weights)
         if new_beta is None:
             work["_propensity"] = 0.5
             work["_logit_propensity"] = 0.0
@@ -583,6 +582,8 @@ def _propensity_balance(
         pooled_std = math.sqrt(max((treated_var + control_var) / 2, 0.0))
         smd = 0.0 if pooled_std == 0 else (treated_mean - control_mean) / pooled_std
         rows.append({"control": name, "smd": _round_float(smd)})
+    if any(row["smd"] is None for row in rows):
+        return {"calculated": False, "max_abs_smd": None, "decision": "warning", "rows": rows}
     max_abs = max((abs(float(row["smd"])) for row in rows), default=0.0)
     return {
         "calculated": bool(rows),
@@ -720,7 +721,7 @@ def _build_psm_pipeline(
                 {"metric": "matched pairs", "estimate": len(pairs), "ci_low": None, "ci_high": None, "p_value": None},
             ]
         ),
-        "chart": [{"label": row["control"], "value": abs(float(row["smd"]))} for row in balance_after.get("rows", [])],
+        "chart": [{"label": row["control"], "value": abs(float(row["smd"]))} for row in balance_after.get("rows", []) if row["smd"] is not None],
         "code": "# PSM: оцените propensity score, выполните nearest-neighbor matching внутри caliper и повторно проверьте SMD.",
         "how_to_read": ["ATT относится к подобранным treated-объектам, а не автоматически ко всей популяции.", "Баланс после подбора важнее качества propensity-модели как классификатора."],
         "cautions": ["PSM не устраняет ненаблюдаемое смешение.", "Потерянные treated-объекты меняют целевую популяцию оценки."],
@@ -775,7 +776,7 @@ def _build_iptw_pipeline(
     max_weight = float(weights.max())
     balance_after = _propensity_balance(work, controls, weights=weights)
     overlap_failed = prepared["overlap"]["decision"] == "failed"
-    stopped = not prepared["converged"] or overlap_failed or max_weight > 20 or ess < 0.25 * len(work) or float(balance_after["max_abs_smd"]) > 0.25
+    stopped = not prepared["converged"] or overlap_failed or max_weight > 20 or ess < 0.25 * len(work) or _safe_propensity_balance_smd(balance_after) > 0.25
     treated_mask = work["_treated"] == 1
     treated_mean, treated_mean_variance = _hajek_weighted_mean_variance(
         work.loc[treated_mask, outcome].astype(float),
@@ -848,7 +849,7 @@ def _build_iptw_pipeline(
             if stopped
             else [{"metric": "ATE", **effect}]
         ),
-        "chart": [{"label": row["control"], "value": abs(float(row["smd"]))} for row in balance_after["rows"]],
+        "chart": [{"label": row["control"], "value": abs(float(row["smd"]))} for row in balance_after["rows"] if row["smd"] is not None],
         "code": "# IPTW: используйте стабилизированные веса, проверьте ESS, экстремальные веса и SMD после взвешивания.",
         "how_to_read": ["ATE относится к заявленной исходной популяции при выполнении предпосылок.", "Сначала смотрите на веса, ESS и баланс, только затем на оценку эффекта."],
         "cautions": ["Hájek sandwich-интервал не устраняет неопределённость выбора propensity-модели.", "IPTW не устраняет ненаблюдаемое смешение."],

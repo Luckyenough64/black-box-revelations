@@ -17,6 +17,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+monitor = ["psutil>=5.9"]
+conformal = ["pyconformal==0.2.0", "scikit-learn>=1.2"]
 llm = [
     "openai>=1.0",
 ]
@@ -38,6 +40,8 @@ py-modules = [
     "black_box_revelations_causal_common",
     "black_box_revelations_causal_designs",
     "black_box_revelations_common",
+    "black_box_revelations_conformal",
+    "black_box_revelations_resources",
     "black_box_revelations_contracts",
     "black_box_revelations_did",
     "black_box_revelations_governance",

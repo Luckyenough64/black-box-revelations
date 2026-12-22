@@ -237,6 +237,24 @@ def _looks_like_count_outcome(name: str, card: dict[str, Any]) -> bool:
         and float(minimum) >= 0
     )
 
+def _block_lstsq(design, y, weights=None, block_size=65536):
+    """Сжимаем расширенную матрицу [X, y] в треугольный фактор без XᵀX."""
+    n, p = design.shape
+    if n < p or not p:
+        return None
+    factor = np.empty((0, p + 1))
+    for start in range(0, n, block_size):
+        sl = slice(start, start + block_size)
+        block = np.column_stack((design[sl], y[sl])).astype(float, copy=False)
+        if weights is not None:
+            block *= np.sqrt(weights[sl])[:, None]
+        if not np.isfinite(block).all():
+            return None
+        factor = np.linalg.qr(np.vstack((factor, block)), mode="r")
+    beta, _, rank, _ = np.linalg.lstsq(factor[:, :p], factor[:, p], rcond=np.finfo(float).eps * n)
+    return beta if rank == p else None
+
+
 def _safe_lstsq(design: np.ndarray, y: np.ndarray) -> np.ndarray | None:
     """Решает least squares только для полноранговой конечной матрицы."""
     if design.size == 0 or not np.isfinite(design).all() or not np.isfinite(y).all():

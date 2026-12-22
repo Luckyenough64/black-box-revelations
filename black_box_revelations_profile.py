@@ -27,6 +27,7 @@ from black_box_revelations_table_ops import (
 def _build_profile(
     df: pd.DataFrame,
     column_descriptions: Mapping[str, str] | None = None,
+    *, check_duplicates: bool = True,
 ) -> dict[str, Any]:
     """Строит компактный детерминированный профиль датафрейма."""
     rows = int(len(df))
@@ -134,8 +135,10 @@ def _build_profile(
         warnings.append("В данных меньше 30 строк; статистические выводы будут хрупкими.")
     if len(df.columns) > 30:
         warnings.append("Много колонок: отчет специально сжат, полный профиль не выводится.")
-    duplicate_count = _safe_duplicate_count(df)
-    if duplicate_count is None:
+    duplicate_count = _safe_duplicate_count(df) if check_duplicates else None
+    if not check_duplicates:
+        warnings.append("Проверка полных дублей пропущена по ресурсному плану. Проверьте ключи наблюдений отдельно.")
+    elif duplicate_count is None:
         warnings.append("Проверка полных дублей пропущена: в данных есть списки, массивы или другие нехэшируемые значения.")
     elif duplicate_count:
         warnings.append("Найдены дублирующиеся строки.")

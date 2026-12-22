@@ -1890,5 +1890,118 @@ def write_validation_report(
     return path
 
 
+def run_conformal_validation(replications=100, seed=42):
+    """Проверяет среднее покрытие на независимых выборках с известным механизмом."""
+    from black_box_revelations_conformal import ConformalConfig, evaluate_conformal
+    import numpy as np
+    import pandas as pd
+
+    if replications < 30:
+        raise ValueError("Для проверки нужно не менее 30 повторов.")
+    rng = np.random.default_rng(seed)
+    results = {}
+    for task in ("regression", "binary"):
+        rates = []
+        for _ in range(replications):
+            x = rng.normal(size=600)
+            y = x + rng.normal(size=600)
+            data = pd.DataFrame({"x": x, "y": y if task == "regression" else (y > 0).astype(int),
+                                 "part": np.repeat(["train", "calibration", "test"], 200)})
+            result = evaluate_conformal(data, ConformalConfig("auto", "y", ("x",), "part"))
+            if result.status != "evaluated":
+                raise RuntimeError(result.blocking_reasons)
+            rates.append(result.observed_coverage)
+        mean = float(np.mean(rates))
+        results[task] = {"coverage": mean, "passed": 0.87 <= mean <= 0.93}
+    return results
+
+
+def run_scaling_validation(seed=20260615):
+    """Сверка с прямыми расчётами без блочных и накопительных оптимизаций."""
+    from black_box_revelations_common import _block_lstsq
+    from black_box_revelations_regression import _fit_ols_specification
+    from black_box_revelations_survival import _kaplan_meier_rows, _fit_cox_partial_likelihood
+    import pandas as pd
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    n = 317
+    x = np.column_stack((np.ones(n), rng.normal(size=(n, 2))))
+    y = x[:, 1] + rng.normal(size=n)
+    beta = np.linalg.lstsq(x, y, rcond=None)[0]
+    bread = np.linalg.inv(x.T @ x)
+    errors = y - x @ beta
+    scores = x * errors[:, None]
+    ok = np.allclose(beta, _block_lstsq(x, y, block_size=19), atol=1e-10, rtol=1e-10)
+    for groups in (None, pd.Series(np.arange(n) % 40)):
+        fit = _fit_ols_specification(y, x, ["a", "b", "c"], clusters=groups)
+        if groups is None:
+            s = scores / (1 - np.diag(x @ bread @ x.T))[:, None]
+        else:
+            s = np.stack([scores[groups == g].sum(axis=0) for g in range(40)])
+            s *= np.sqrt(40/39 * (n-1)/(n-3))
+        se = np.sqrt(np.diag(bread @ s.T @ s @ bread))
+        ok &= np.allclose([row["std_error"] for row in fit["rows"]], se, atol=0.000051)
+
+    t = rng.integers(1, 45, n).astype(float)
+    d = rng.integers(0, 2, n)
+    km = _kaplan_meier_rows(pd.Series(t), pd.Series(d))
+    survival = 1.
+    km_ok = len(km) == 12
+    for row, time in zip(km, np.unique(t[d == 1])):
+        risk = int((t >= time).sum())
+        events = int(d[t == time].sum())
+        survival *= 1 - events / risk
+        km_ok &= (row["time"], row["at_risk"], row["events"], row["survival"]) == (
+            time, risk, events, round(survival, 4))
+
+    z = x[:, 1:]
+    cox = _fit_cox_partial_likelihood(t, d, z)
+    b = np.zeros(2)
+    for _ in range(60):
+        grad = np.zeros(2)
+        info = np.zeros((2, 2))
+        for time in np.unique(t[d == 1]):
+            risk = z[t >= time]
+            events = z[(t == time) & (d == 1)]
+            w = np.exp(risk @ b)
+            center = np.average(risk, weights=w, axis=0)
+            grad += (events - center).sum(axis=0)
+            info += len(events) * np.cov(risk.T, aweights=w, ddof=0)
+        step = np.linalg.solve(info, grad)
+        b += step
+        if np.max(abs(step)) < 1e-7:
+            break
+    cox_ok = cox["converged"] and np.allclose(b, cox["beta"], atol=1e-10, rtol=1e-10)
+    cox_ok &= np.allclose(np.sqrt(np.diag(np.linalg.inv(info))), cox["std_errors"], atol=1e-10)
+    expected = []
+    for time in np.unique(t[d == 1]):
+        risk = z[t >= time]
+        center = np.average(risk, weights=np.exp(risk @ b), axis=0)
+        expected.extend(z[(t == time) & (d == 1)] - center)
+    cox_ok &= np.allclose(expected, cox["schoenfeld_residuals"][:, 1:], atol=1e-10, rtol=1e-10)
+    ref = np.zeros(3)
+    actual = np.zeros(3)
+    for _ in range(8):
+        for coef in (ref, actual):
+            p = 1 / (1 + np.exp(-x @ coef))
+            w = p * (1 - p)
+            target = x @ coef + (d - p) / w
+            if coef is ref:
+                coef[:] = np.linalg.lstsq(x * np.sqrt(w[:, None]), target * np.sqrt(w), rcond=None)[0]
+            else:
+                coef[:] = _block_lstsq(x, target, w, block_size=19)
+    from black_box_revelations_propensity import _prepare_propensity_analysis
+    data = pd.DataFrame(dict(outcome=y, treatment=d, age=z[:, 0], baseline=z[:, 1]))
+    prepared = _prepare_propensity_analysis(data, bbr._build_profile(data), {
+        "outcome_candidates": ["outcome"], "treatment_candidates": ["treatment"],
+        "control_candidates": ["age", "baseline"],
+    })
+    scores_ok = prepared is not None and prepared["converged"] and np.allclose(
+        prepared["work"]["_propensity"], 1 / (1 + np.exp(-x @ ref)), atol=1e-9, rtol=1e-9)
+    return {"OLS": bool(ok), "KM": bool(km_ok), "Cox": bool(cox_ok),
+            "Propensity": bool(scores_ok and np.allclose(actual, ref, atol=1e-10, rtol=1e-10))}
+
+
 if __name__ == "__main__":
     print(write_validation_report())

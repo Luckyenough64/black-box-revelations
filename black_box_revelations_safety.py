@@ -267,6 +267,13 @@ def _build_method_safety_matrix(
             what_would_change_decision=["Нарушение proportional hazards переводит задачу к stratified/time-varying моделям."],
         ),
     ]
+    deferred = profile.get("resource_plan", {}).get("deferred", {})
+    for row in matrix:
+        if row["method"] in deferred:
+            reason = deferred[row["method"]]
+            row.update(decision="blocked", resource_blocked=True, why=reason + " " + row["why"])
+            row["what_would_change_decision"] = ["Проверьте ресурсы и исходные предпосылки метода.",
+                                                 *row["what_would_change_decision"]]
     return matrix
 
 

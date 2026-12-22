@@ -38,9 +38,10 @@ from black_box_revelations_reporting_components import (
 )
 
 
-def _report_nav_html() -> str:
+def _report_nav_html(prediction=False) -> str:
     """Возвращает верхнюю навигацию по основным зонам отчёта."""
     items = [
+        *([("prediction", "Прогнозная неопределённость", "Покрытие на тесте")] if prediction else []),
         ("all", "Все разделы", "Весь отчет"),
         ("overview", "Обзор", "Главное"),
         ("governance", "Надёжность", "Публикация"),
@@ -61,6 +62,33 @@ def _report_nav_html() -> str:
         )
         + "</nav>"
     )
+
+
+def _prediction_html(value, summary=False):
+    if not value:
+        return ""
+    gate = value["governance"]
+    hidden = gate["publication"] == "hidden"
+    label = "Расчёт недоступен" if hidden else "Только проверка прогноза"
+    body = (f'<h2>Прогнозная неопределённость: {escape(value["outcome"])}</h2>'
+            f'<p><strong>{label}.</strong> {escape(gate["reason"])}</p>')
+    if not hidden and not summary:
+        body += (f'<p>Признаки: {escape(", ".join(value.get("features", [])))}. '
+                 f'Разбиение: {escape(value.get("split_strategy", ""))}.</p>')
+        if value.get("automatic"):
+            body += "<p>Автопоиск по обучающей части. Проверьте, что признаки известны до исхода.</p>"
+        size = value["mean_set_size"]
+        detail = (f'Среднее число классов: {size:.2f}. Пустые множества: {value["empty_set_rate"]:.1%}.'
+                  if size is not None else
+                  f'Ширина интервала: средняя {value["mean_interval_width"]:.4g}, медиана {value["median_interval_width"]:.4g}.')
+        body += (f'<p>{escape(value["method"])} · Обучение: {value["train_size"]} · '
+                 f'Калибровка: {value["calibration_size"]} · Тест: {value["test_size"]}</p>'
+                 f'<p>Покрытие на тесте: <strong>{value["observed_coverage"]:.1%}</strong> '
+                 f'при цели {value["target_coverage"]:.1%}. {detail}</p>'
+                 f'<p>{escape(value["guarantee_scope"])}</p>')
+        if value["segments"]:
+            body += '<h3>Сегменты от 30 наблюдений</h3>' + _result_table_html(list(value["segments"]))
+    return "<section>" + body + "</section>"
 
 
 def _tabbed_section(tab: str, html: str) -> str:
@@ -234,7 +262,23 @@ def format_html_report(
         _metric("Числовых", summary["numeric_columns"]),
         _metric("Временных", summary["time_columns"]),
         "</section>",
-        _report_nav_html(),
+        _report_nav_html("predictive_uncertainty" in report),
+        _tabbed_section("data", "<details><summary>Время и память методов</summary>"
+                       "<p>RSS всего процесса с шагом около 50 мс. Короткие пики могут быть пропущены. "
+                       "Без psutil доступно только время. Повторы относятся к разным постановкам.</p>"
+                       + _result_table_html([
+                           {"Метод": r["method"], "Секунды": r["seconds"],
+                            "Пик RSS, МиБ": r["process_peak_mib"], "Прирост до пика, МиБ": r["rss_growth_mib"]}
+                           for r in report["resource_plan"]["measurements"] if r["status"] != "not_applicable"
+                       ]) + "</details>") if report.get("resource_plan", {}).get("measurements") else "",
+        _tabbed_section("data", "<section><h2>Ресурсы анализа</h2>"
+                        f"<p>Оценка памяти: {report['resource_plan']['estimated_mib']} МиБ. "
+                        "Полный профиль без проверки дублей. Альтернативные постановки не запускались. "
+                        "Корреляции и разведочные регрессии: до 100 000 строк. "
+                        "Остановки по ресурсам отмечены в матрице.</p></section>")
+        if report.get("resource_plan", {}).get("mode") == "bounded" else "",
+        _tabbed_section("prediction", _prediction_html(report["predictive_uncertainty"]))
+        if "predictive_uncertainty" in report else "",
         _tabbed_section(
             "overview",
             '<section id="overview" class="band summary-band report-section">'
@@ -380,6 +424,8 @@ def format_html_report(
                 "<h2>Матрица безопасности методов</h2>"
                 '<p class="muted">Метод может быть остановлен не потому, что он плохой, а потому что текущий датафрейм не содержит нужной структуры: времени, группы сравнения, события, единицы наблюдения или факторов до воздействия.</p>'
                 + _safety_matrix_html(report["method_safety_matrix"])
+                + _prediction_html(report.get("predictive_uncertainty"), summary=True)
+                + (f'<p>Автопрогноз: {escape(report["prediction_search"])}</p>' if report.get("prediction_search") else "")
                 + "</section>",
             ),
             _tabbed_section(

@@ -20,6 +20,7 @@ from black_box_revelations_common import (
     INFERENCE_STABILITY_RANDOM_STATES,
     INFERENCE_STABILITY_SAMPLE_ROWS,
     MAX_INFERENCE_ROWS,
+    _block_lstsq,
     _apply_inference_row_policy,
     _build_outcome_model,
     _cluster_warning,
@@ -1293,20 +1294,23 @@ def _fit_ols_specification(
 ) -> dict[str, Any] | None:
     """Оценивает OLS с кластерными ошибками либо HC3."""
     try:
-        beta = _safe_lstsq(design, y)
+        beta = _block_lstsq(design, y)
         if beta is None:
             return None
         fitted = design @ beta
         residuals = y - fitted
         bread = np.linalg.pinv(design.T @ design)
-        leverage = np.clip(np.sum((design @ bread) * design, axis=1), 0, 0.999999)
+        leverage = np.empty(len(y))
+        for start in range(0, len(y), 65536):
+            block = design[start:start + 65536]
+            leverage[start:start + len(block)] = np.clip(np.sum((block @ bread) * block, axis=1), 0, 0.999999)
         cluster_warning = _cluster_warning(clusters)
         if clusters is not None and _safe_nunique(clusters, dropna=True) >= CAUSAL_HEURISTIC_THRESHOLDS["cluster_min_warning"]:
-            meat = np.zeros((design.shape[1], design.shape[1]), dtype=float)
-            for value in _safe_unique_values(clusters, dropna=True):
-                mask = clusters.to_numpy() == value
-                score = design[mask].T @ residuals[mask]
-                meat += np.outer(score, score)
+            codes, groups = pd.factorize(clusters)
+            scores = np.zeros((len(groups) + 1, design.shape[1]))
+            for j in range(design.shape[1]):
+                scores[:, j] = np.bincount(codes + 1, weights=design[:, j] * residuals, minlength=len(groups) + 1)
+            meat = scores[1:].T @ scores[1:]
             cluster_count = _safe_nunique(clusters, dropna=True)
             correction = (cluster_count / (cluster_count - 1)) * ((len(y) - 1) / max(len(y) - design.shape[1], 1))
             covariance = bread @ meat @ bread * correction
@@ -1315,7 +1319,10 @@ def _fit_ols_specification(
                 covariance_type += "; мало кластеров, используйте bootstrap по кластерам"
         else:
             scaled = residuals / (1 - leverage)
-            meat = design.T @ ((scaled ** 2)[:, None] * design)
+            meat = np.zeros_like(bread)
+            for start in range(0, len(y), 65536):
+                sl = slice(start, start + 65536)
+                meat += design[sl].T @ ((scaled[sl] ** 2)[:, None] * design[sl])
             covariance = bread @ meat @ bread
             covariance_type = "HC3 с нормальной аппроксимацией"
         std_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))

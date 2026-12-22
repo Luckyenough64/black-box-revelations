@@ -29,6 +29,9 @@ import black_box_revelations_safety as _safety_module
 import black_box_revelations_semantics as _semantics_module
 import black_box_revelations_survival as _survival_module
 from black_box_revelations_table_ops import safe_value_counts as _safe_value_counts
+from dataclasses import asdict as _conformal_dict
+from black_box_revelations_conformal import ConformalConfig, discover_prediction, evaluate_conformal, prediction_gate
+from black_box_revelations_resources import measure, plan_resources
 from black_box_revelations_common import (
     CAUSAL_HEURISTIC_THRESHOLDS,
     FORMULA_LIKE_CORRELATION_THRESHOLD,
@@ -213,6 +216,9 @@ def reveal_dataframe(
     column_descriptions: Mapping[str, str] | None = None,
     research_context: ResearchContext | Mapping[str, Any] | None = None,
     progress: bool | ProgressCallback = False,
+    conformal: ConformalConfig | str | None = "auto",
+    large_data: str = "auto",
+    memory_budget_mb: float | None = None,
 ) -> dict[str, Any]:
     """Возвращает компактный отчет по датафрейму.
 
@@ -256,8 +262,42 @@ def reveal_dataframe(
         raise ValueError(
             "confirmatory A/B research_context требует заранее задать primary_estimator."
         )
+    resources = plan_resources(df, large_data=large_data, memory_budget_mb=memory_budget_mb,
+                               confirmatory=normalized_context.analysis_mode == "confirmatory",
+                               full_prediction=conformal == "auto_full" or isinstance(conformal, ConformalConfig))
+    _emit_progress(emit, "resources", f"Режим {resources['mode']}, оценка памяти: {resources['estimated_mib']} МиБ.")
+    if resources["over_budget"]:
+        raise MemoryError(f"Оценка {resources['estimated_mib']} МиБ превышает бюджет {memory_budget_mb} МиБ.")
+    uncertainty = None
+    automatic = conformal in ("auto", "auto_full")
+    allow_large = conformal == "auto_full"
+    prediction_df = df
+    strategy = "задано пользователем"
+    if automatic:
+        conformal = None
+        strategy = "В подтверждающем режиме автопоиск отключён."
+        if normalized_context.analysis_mode != "confirmatory":
+            if allow_large:
+                _emit_progress(emit, "conformal_full", f"Автопоиск на всех строках ({len(df):,}). Возможен высокий расход памяти и времени.")
+            prediction_df, conformal, strategy = discover_prediction(
+                df, entity=normalized_context.entity, time=normalized_context.time,
+                outcome=normalized_context.outcome, allow_large=allow_large,
+            )
+            if conformal is None:
+                _emit_progress(emit, "conformal_skip", strategy)
+    if conformal is not None:
+        if not isinstance(conformal, ConformalConfig):
+            raise ValueError("conformal: ожидается 'auto', 'auto_full', ConformalConfig или None.")
+        _emit_progress(emit, "conformal", "Проверяю покрытие прогнозов на отложенных данных.")
+        prediction = measure(resources, "Conformal", evaluate_conformal, prediction_df, conformal)
+        gate = prediction_gate(prediction)
+        uncertainty = {"status": prediction.status, "governance": gate, "outcome": conformal.outcome,
+                       "features": list(conformal.features), "split_strategy": strategy, "automatic": automatic}
+        if gate["publication"] != "hidden":
+            uncertainty.update(_conformal_dict(prediction))
+    del prediction_df
     _emit_progress(emit, "profile", "Строю профиль колонок и безопасные агрегаты.")
-    profile = _build_profile(df, descriptions)
+    profile = _build_profile(df, descriptions, check_duplicates=resources["duplicate_check"])
     profile["context_hints"] = normalized_context.to_dict()
     _emit_progress(emit, "roles", "Определяю роли колонок и проверяю конфликты.")
     inferred_roles = _infer_roles(profile)
@@ -309,6 +349,11 @@ def reveal_dataframe(
         profile,
         inferred_roles,
     )
+    profile["resource_plan"] = resources
+    if not resources["alternative_specs"]:
+        for spec in research_specifications[1:]:
+            if spec.get("selected_for_calculation"):
+                spec.update(selected_for_calculation=False, resource_deferred=True)
     roles = _roles_for_specification(inferred_roles, research_specifications[0] if research_specifications else {})
     role_hypotheses = _build_role_hypotheses(profile, roles, normalized_context)
     grain_hypothesis = _build_grain_hypothesis(profile, roles, normalized_context)
@@ -456,6 +501,7 @@ def reveal_dataframe(
         "methods": methods,
         "method_priority": method_priority,
         "method_safety_matrix": method_safety_matrix,
+        "resource_plan": resources,
         "method_support_registry": _build_method_support_registry(),
         "method_contracts": method_contracts,
         "method_cards": method_cards,
@@ -467,6 +513,8 @@ def reveal_dataframe(
         "visual_overview": visual_overview,
         "research_pipelines": research_pipelines,
         "reliability_summary": reliability_summary,
+        **({"predictive_uncertainty": uncertainty} if uncertainty else {}),
+        **({"prediction_search": strategy} if automatic and not uncertainty else {}),
         "llm_status": llm_status,
         "llm_markup": llm_markup,
         "text": _format_short_text(
@@ -790,9 +838,9 @@ def _find_associations(
     if len(numeric_columns) < 2:
         return []
     association_rows = min(len(df), MAX_INFERENCE_ROWS)
-    sampled = df[numeric_columns]
-    if len(sampled) > association_rows:
-        sampled = sampled.sample(n=association_rows, random_state=20260615)
+    positions = (np.random.RandomState(20260615).choice(len(df), association_rows, replace=False)
+                 if len(df) > association_rows else slice(None))
+    sampled = pd.DataFrame({name: df[name].iloc[positions].array for name in numeric_columns})
     numeric = sampled.apply(pd.to_numeric, errors="coerce")
     pearson_matrix = numeric.corr(method="pearson", min_periods=30)
     spearman_matrix = numeric.corr(method="spearman", min_periods=30)
@@ -2691,63 +2739,36 @@ def _build_research_pipelines(
     associations: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     pipelines: list[dict[str, Any]] = []
-    iv = _build_iv_pipeline(df, profile, roles)
-    if iv:
-        pipelines.append(iv)
-    rd = _build_rd_pipeline(df, profile, roles)
-    if rd:
-        pipelines.append(rd)
-    its = _build_its_pipeline(df, profile, roles)
-    if its:
-        pipelines.append(its)
-    synthetic_control = _build_synthetic_control_pipeline(df, profile, roles)
-    if synthetic_control:
-        pipelines.append(synthetic_control)
-    doubly_robust = _build_doubly_robust_pipeline(df, profile, roles)
-    if doubly_robust:
-        pipelines.append(doubly_robust)
-    dml = _build_dml_pipeline(df, profile, roles)
-    if dml:
-        pipelines.append(dml)
-    did = _build_did_pipeline(df, profile, roles)
-    if did:
-        pipelines.append(did)
-    survival = _build_survival_pipeline(df, profile, roles)
-    if survival:
-        pipelines.append(survival)
-    cox = _build_cox_pipeline(df, profile, roles)
-    if cox:
-        pipelines.append(cox)
-    propensity = _build_propensity_pipeline(df, profile, roles)
-    if propensity:
-        pipelines.append(propensity)
-    psm = _build_psm_pipeline(df, profile, roles)
-    if psm:
-        pipelines.append(psm)
-    iptw = _build_iptw_pipeline(df, profile, roles)
-    if iptw:
-        pipelines.append(iptw)
-    metric_audit = _build_metric_audit_pipeline(associations)
-    if metric_audit:
-        pipelines.append(metric_audit)
-    logistic = _build_logistic_pipeline(df, profile, roles)
-    if logistic:
-        pipelines.append(logistic)
-    poisson = _build_poisson_pipeline(df, profile, roles)
-    if poisson:
-        pipelines.append(poisson)
-    ols = _build_ols_pipeline(df, profile, roles)
-    if ols:
-        pipelines.append(ols)
-    group_comparison = _build_group_comparison_pipeline(df, profile, roles)
-    if group_comparison:
-        pipelines.append(group_comparison)
-    segment_comparison = _build_segment_comparison_pipeline(df, profile, roles)
-    if segment_comparison:
-        pipelines.append(segment_comparison)
-    correlation = _build_correlation_pipeline(associations)
-    if correlation:
-        pipelines.append(correlation)
+    plan = profile.get("resource_plan", {"measurements": []})
+    builders = [
+        ("Instrumental Variables", _build_iv_pipeline),
+        ("Regression Discontinuity", _build_rd_pipeline),
+        ("Interrupted Time Series", _build_its_pipeline),
+        ("Synthetic Control", _build_synthetic_control_pipeline),
+        ("Doubly Robust Estimator", _build_doubly_robust_pipeline),
+        ("Double Machine Learning", _build_dml_pipeline),
+        ("Difference in Differences", _build_did_pipeline),
+        ("Kaplan-Meier", _build_survival_pipeline),
+        ("Cox Proportional Hazards", _build_cox_pipeline),
+        ("Propensity Score Matching", _build_propensity_pipeline),
+        ("Propensity Score Matching", _build_psm_pipeline),
+        ("IPTW", _build_iptw_pipeline),
+        ("Metric audit", _build_metric_audit_pipeline),
+        ("Logistic Regression", _build_logistic_pipeline),
+        ("Poisson Regression", _build_poisson_pipeline),
+        ("OLS", _build_ols_pipeline),
+        ("Group comparison", _build_group_comparison_pipeline),
+        ("Segment comparison", _build_segment_comparison_pipeline),
+        ("Correlation Screening", _build_correlation_pipeline),
+    ]
+    for method, builder in builders:
+        if method in plan.get("deferred", {}):
+            continue
+        args = (associations,) if method in ("Metric audit", "Correlation Screening") else (df, profile, roles)
+        pipeline = measure(plan, method, builder, *args)
+        if pipeline:
+            plan["measurements"][-1]["method"] = pipeline.get("method", method)
+            pipelines.append(pipeline)
     ordered = _select_research_pipelines(pipelines, limit=len(pipelines))
     return [
         {
@@ -2795,6 +2816,8 @@ def _build_alternative_specification_pipelines(
 ) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     pipeline_cache: dict[tuple[tuple[str, tuple[str, ...]], ...], list[dict[str, Any]]] = {}
+    if not profile.get("resource_plan", {}).get("alternative_specs", True):
+        return []
     selected = [
         specification
         for specification in research_specifications

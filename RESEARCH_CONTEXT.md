@@ -17,7 +17,7 @@ from black_box_revelations import reveal_dataframe
 report = reveal_dataframe(
     df,
     column_descriptions={
-        "ozon_id": "идентификатор клиента; 0 означает неавторизованного пользователя",
+        "user_id": "уникальный идентификатор пользователя",
         "auth_channel": "канал авторизации",
         "success": "успешность авторизации",
     },
@@ -27,7 +27,7 @@ report = reveal_dataframe(
         "grain": "одна строка = попытка авторизации",
         "outcome": "success",
         "treatment": "auth_channel",
-        "entity": "ozon_id",
+        "entity": "user_id",
     },
 )
 ```
@@ -37,6 +37,9 @@ report = reveal_dataframe(
 сравнения и специальные поля для отдельных методов.
 
 ## Общие поля
+
+Общий нулевой ID анонимных посетителей не обозначает одного пользователя.
+Прогнозная конфигурация передаётся отдельно через [conformal](README.md), не внутри research_context.
 
 | Поле | Тип | Зачем нужно |
 | --- | --- | --- |
