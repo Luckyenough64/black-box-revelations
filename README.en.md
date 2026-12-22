@@ -2,24 +2,6 @@
 
 [Русский](README.md) | **English**
 
-## Large tables
-
-Use `from black_box_revelations import plan_resources` and inspect
-`plan_resources(df, memory_budget_mb=8192)` before running. Pass the same budget
-to reveal_dataframe to reject estimates above it. This is a heuristic in MiB,
-not a hard memory cap. Object contents and temporary buffers can exceed it.
-
-Above 500,000 rows, large_data="auto" selects "bounded": full column profiles,
-no full-row duplicate check, primary specification only and expensive methods
-deferred (see resource_plan). "full" restores normal routing, not unlimited
-estimation. Correlations and exploratory logistic/Poisson fits retain their
-100,000-row cap. Larger confirmatory logistic/Poisson fits are deferred.
-Full prediction requires a separate conformal="auto_full" opt-in.
-
-Bounded mode now runs eligible OLS, KM, Cox and IPTW fits, not pair matching.
-Install `.[monitor]` for sampled process RSS (roughly every 50 ms) alongside
-elapsed time in resource_plan → measurements. Short spikes can be missed.
-
 Explore a pandas DataFrame, identify research questions and check which analyses
 the data can support. The report separates descriptive patterns, predictions
 and causal candidates. A regression coefficient alone does not establish causality.
@@ -104,6 +86,24 @@ Compare test coverage with interval width or class set size. Marginal coverage
 requires exchangeability and does not guarantee coverage for each segment.
 Optional segment labels are printed for groups of at least 30 test rows.
 The exploratory report sees all rows: never use it to tune this evaluation.
+
+## Large tables
+
+Use `from black_box_revelations import plan_resources` and inspect
+`plan_resources(df, memory_budget_mb=8192)` before running. Pass the same budget
+to reveal_dataframe to reject estimates above it. This is a heuristic in MiB,
+not a hard memory cap. Object contents and temporary buffers can exceed it.
+
+Above 500,000 rows, large_data="auto" selects "bounded": full column profiles,
+no full-row duplicate check, primary specification only and expensive methods
+deferred (see resource_plan). "full" restores normal routing, not unlimited
+estimation. Correlations and exploratory logistic/Poisson fits retain their
+100,000-row cap. Larger confirmatory logistic/Poisson fits are deferred.
+Full prediction requires a separate conformal="auto_full" opt-in.
+
+Bounded mode now runs eligible OLS, KM, Cox and IPTW fits, not pair matching.
+Install `.[monitor]` for sampled process RSS (roughly every 50 ms) alongside
+elapsed time in resource_plan → measurements. Short spikes can be missed.
 
 ## Development
 
