@@ -92,7 +92,7 @@ from black_box_revelations_stats import (
 )
 from black_box_revelations_llm import LLMProvider, OpenAICompatibleProvider
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 
 ProgressCallback = Callable[[dict[str, Any]], None]
