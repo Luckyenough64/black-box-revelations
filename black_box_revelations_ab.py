@@ -93,7 +93,7 @@ def _ab_outcome_missingness(
     if _has_nested_values(group_work[treatment]):
         group_column = "__bbr_treatment_group"
         group_work[group_column] = _hashable_series(group_work[treatment])
-    for value, group in group_work.groupby(group_column, dropna=False):
+    for value, group in group_work.groupby(group_column, dropna=False, observed=True):
         rows.append(
             {
                 "group": _format_compact_value(value),

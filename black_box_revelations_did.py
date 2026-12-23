@@ -40,6 +40,13 @@ def _build_did_pipeline(
     if outcome not in profile["numeric_columns"]:
         return None
 
+    cards = {card["name"]: card for card in profile.get("column_cards", [])}
+    if len(work_columns := {entity, time_col, treatment, outcome}) != 4 or any(
+        cards.get(name, {}).get("is_constant") for name in work_columns
+    ):
+        return _stopped_did_pipeline(outcome, treatment, time_col, entity,
+                                     "Для DiD нужны разные поля, вариация результата, две группы и периоды до и после.")
+
     work = df[[entity, time_col, treatment, outcome]].dropna().copy()
     if _has_nested_values(work[treatment].dropna()):
         return _stopped_did_pipeline(
@@ -103,7 +110,6 @@ def _build_did_pipeline(
     global_start = pd.Timestamp(intervention_date or first_treated.min())
     work["_group"] = np.where(work[entity].isin(treated_entities), "treated", "control")
     work["_post"] = np.where(work[time_col] >= global_start, "post", "pre")
-    adoption = _did_adoption_audit(work, entity, time_col, "_treated")
     cell = work.groupby(["_group", "_post"], observed=True)[outcome].agg(["count", "mean"]).reset_index()
     lookup = {(row["_group"], row["_post"]): row for _, row in cell.iterrows()}
     required = [("treated", "pre"), ("treated", "post"), ("control", "pre"), ("control", "post")]
@@ -117,6 +123,7 @@ def _build_did_pipeline(
             "нет достаточно наблюдений в pre/post x treated/control ячейках",
         )
 
+    adoption = _did_adoption_audit(work, entity, time_col, "_treated")
     treated_delta = float(lookup[("treated", "post")]["mean"] - lookup[("treated", "pre")]["mean"])
     control_delta = float(lookup[("control", "post")]["mean"] - lookup[("control", "pre")]["mean"])
     did_estimate = treated_delta - control_delta
@@ -444,17 +451,14 @@ def _did_adoption_audit(
     treatment_col: str,
 ) -> dict[str, Any]:
     """Проверяет когорты подключения и обратные переключения воздействия."""
-    first_dates = []
-    reversals = 0
-    for _, values in work.sort_values(time_col).groupby(entity):
-        treatment = values[treatment_col].astype(int)
-        treated = values.loc[treatment == 1, time_col]
-        if not treated.empty:
-            first_dates.append(treated.min())
-        if bool(((treatment.diff() < 0) & (treatment.shift(1) == 1)).any()):
-            reversals += 1
-    cohorts = len(set(first_dates))
-    total_entities = _safe_nunique(work[entity], dropna=True)
+    ordered = work[[entity, time_col, treatment_col]].sort_values(time_col)
+    treatment = ordered[treatment_col].astype(int)
+    units = ordered[entity]
+    previous = treatment.groupby(units, observed=True, sort=False).shift()
+    reversals = int(units[(previous == 1) & (treatment < previous)].nunique())
+    first_dates = ordered.loc[treatment == 1].groupby(entity, observed=True, sort=False)[time_col].min()
+    cohorts = int(first_dates.nunique())
+    total_entities = int(units.nunique())
     treated_entities = len(first_dates)
     return {
         "calculated": True,
@@ -491,9 +495,7 @@ def _did_event_study_diagnostic(
     )
     treated_rows["_control_mean"] = treated_rows[time_col].map(control_means)
     treated_rows["_date_index"] = treated_rows[time_col].map(date_index)
-    treated_rows["_adoption_index"] = treated_rows["_adoption_date"].map(
-        lambda value: date_index.get(pd.Timestamp(value))
-    )
+    treated_rows["_adoption_index"] = treated_rows["_adoption_date"].map(date_index)
     treated_rows = treated_rows.dropna(subset=["_control_mean", "_date_index", "_adoption_index"])
     if treated_rows.empty:
         return {"calculated": False, "decision": "insufficient", "rows": []}

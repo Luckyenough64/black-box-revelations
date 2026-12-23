@@ -5,6 +5,40 @@ import pytest
 import black_box_revelations as bbr
 
 
+@pytest.mark.parametrize("seed", [12, 42, 456])
+def test_performance_parity(seed):
+    from validation_harness import run_performance_validation
+    result = run_performance_validation(seed)
+    assert all(result.values()), result
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_container_budget(tmp_path, monkeypatch, version):
+    import black_box_revelations_resources as res
+    root = tmp_path if version == 2 else tmp_path / "memory"
+    root.mkdir(exist_ok=True)
+    limit, current = (("memory.max", "memory.current") if version == 2 else
+                      ("memory.limit_in_bytes", "memory.usage_in_bytes"))
+    (root / limit).write_text(str(100 * 2**20))
+    (root / current).write_text(str(99 * 2**20))
+    monkeypatch.setattr(res, "CGROUP_ROOT", tmp_path)
+    df = pd.DataFrame({"x": np.arange(20000)})
+    assert bbr.plan_resources(df)["container"]["available_mib"] == 1
+    with pytest.raises(MemoryError, match="cgroup"):
+        bbr.reveal_dataframe(df)
+    (root / limit).write_text("max")
+    assert not bbr.plan_resources(df)["over_budget"]
+
+
+def test_full_trace(tmp_path):
+    path = tmp_path / "report.html"
+    result = bbr.reveal_dataframe(pd.DataFrame({"x": np.arange(100)}), html_path=str(path))
+    trace = result["resource_plan"]["runtime"]
+    assert {"profile", "associations", "render", "write_html"} <= {r["stage"] for r in trace["stages"]}
+    assert trace["seconds"] > 0
+    assert "Память процесса" in path.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("seed", [42, 123, 20260615])
 def test_scaling_parity(seed):
     from validation_harness import run_scaling_validation

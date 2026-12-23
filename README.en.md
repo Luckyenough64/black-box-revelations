@@ -58,6 +58,10 @@ a provider. Treat generated reports as sensitive.
 
 ## Predictive uncertainty
 
+Column descriptions can mark a “prediction target” or a feature “known before”
+the prediction. With no recognized target, the training split may suggest a
+single eligible binary outcome. Confirm its meaning and feature availability.
+
 Missing optional packages produce a prediction_search hint instead of an empty
 tab in default mode. Explicit configurations and auto_full retain diagnostics.
 Missing entity IDs stop automatic prediction without aborting exploration.
@@ -92,6 +96,16 @@ Optional segment labels are printed for groups of at least 30 test rows.
 The exploratory report sees all rows: never use it to tune this evaluation.
 
 ## Large tables
+
+Run validation_harness.run_load_validation() separately for a synthetic
+2,000,000 × 167 smoke test. Most columns are compact categories. Timing and
+RSS exclude generation and are observations, not performance guarantees.
+
+Linux cgroup v1/v2 checks compare estimated extra buffers against remaining
+memory before profiling. Inspect plan_resources(df)["container"] and
+report["resource_plan"]["runtime"]["stages"]. HTML stops before rendering;
+the returned trace includes rendering and file output. Process RSS and cgroup
+usage overlap and are sampled, not exact maxima. Neither guarantees pod safety.
 
 The default plan includes prediction buffers for 150–500,000 rows.
 Pass full_prediction=False for disabled prediction or True for explicit full prediction.

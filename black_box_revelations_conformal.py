@@ -44,7 +44,8 @@ class ConformalResult:
 AUTO_ROW_LIMIT = 500_000
 
 
-def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=None, allow_large=False):
+def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=None, allow_large=False,
+                        descriptions=None):
     """Фиксирует одну постановку до разведки; вне обучения читает только ключи разбиения."""
     def skip(reason):
         return None, None, reason
@@ -104,7 +105,19 @@ def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=Non
     train = labels == "train"
     targets = ["target", "outcome", "label", "y", "conversion", "revenue", "cost", "price",
                "is_churn", "churn", "att_is_good_rated", "выручка", "стоимость"]
-    candidates = [outcome] if outcome else [n for t in targets for n in names if n.lower() == t]
+    descriptions = descriptions or {}
+    hinted = [n for n in names if re.search(r"целевая (метрика|переменная)|target variable|prediction target",
+                                           descriptions.get(n, ""), re.I)]
+    if not outcome and len(hinted) > 1:
+        return skip("Несколько целей в описаниях. Укажите outcome.")
+    candidates = [outcome] if outcome else hinted or [n for t in targets for n in names if n.lower() == t]
+
+    def prior(name):
+        desc = descriptions.get(name, "")
+        if re.search(r"после|будущ|неизвест|не извест|after|future|post[-_ ]", desc, re.I):
+            return False
+        return bool(re.fullmatch(r"(?:pre|prior|baseline|lag|previous)_.+|x\d*|feature_?\d+|age|tenure_months|distance|weight|возраст", name, re.I)
+                    or re.search(r"извест\w* до (воздействия|события|прогноза)|pre-treatment|known before", desc, re.I))
 
     def numeric(name):
         if name not in names or name in (entity, time) or getattr(df[name].dtype, "kind", "O") not in "biuf":
@@ -112,6 +125,18 @@ def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=Non
         values = df[name].iloc[train].to_numpy(dtype=float, na_value=np.nan)
         return values if np.isfinite(values).all() and np.ptp(values) > 0 else None
 
+    if not candidates and any(prior(n) for n in names):
+        # Однозначный бинарный исход на обучении; не ранжируем цели по качеству прогноза.
+        for name in names:
+            if prior(name) or name in ids or name in dates or re.search(
+                r"flag|quality|variant|treat|experiment|group|split|control|assignment|eligible|служеб", name, re.I
+            ):
+                continue
+            values = numeric(name)
+            if values is not None and np.isin(values, [0, 1]).all():
+                candidates.append(name)
+                if len(candidates) > 1:
+                    return skip("Несколько бинарных кандидатов на обучении. Задайте outcome.")
     for target in candidates:
         y = numeric(target)
         if y is None:
@@ -123,7 +148,7 @@ def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=Non
         for name in sorted(names):
             if name in candidates or name in ids or name in dates or target.lower() in name.lower().split("_"):
                 continue
-            if not re.fullmatch(r"(?:pre|prior|baseline|lag|previous)_.+|x\d*|feature_?\d+|age|tenure_months|distance|weight|возраст", name, re.I):
+            if not prior(name):
                 continue
             if re.search(r"(^|_)(post|future|after|id|label|target|outcome|total|final)(_|$)", name, re.I):
                 continue

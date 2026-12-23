@@ -52,6 +52,8 @@ def _build_logistic_pipeline(
     outcome = _first(roles["outcome_candidates"])
     if not outcome or _build_outcome_model(profile, roles)["family"] != "binary":
         return None
+    if len(df) < 50 or df[outcome].count() < 50:
+        return None
     candidate_predictors = [
         name
         for name in [*roles["treatment_candidates"][:1], *roles["control_candidates"][:6]]
@@ -229,6 +231,16 @@ def _build_logistic_pipeline(
     }
 
 
+def _cluster_meat(scores: np.ndarray, clusters: pd.Series):
+    """Суммируем вклады по кластерам за один проход по каждому столбцу."""
+    codes, groups = pd.factorize(clusters)
+    codes += 1  # Нулевая корзина для пропущенных ключей.
+    totals = np.empty((len(groups), scores.shape[1]))
+    for j in range(scores.shape[1]):
+        totals[:, j] = np.bincount(codes, weights=scores[:, j], minlength=len(groups) + 1)[1:]
+    return totals.T @ totals, len(groups)
+
+
 def _fit_logistic_specification(
     y: np.ndarray,
     design: np.ndarray,
@@ -260,11 +272,7 @@ def _fit_logistic_specification(
     score_rows = design * (y - probability)[:, None]
     cluster_warning = _cluster_warning(clusters)
     if clusters is not None and _safe_nunique(clusters, dropna=True) >= CAUSAL_HEURISTIC_THRESHOLDS["cluster_min_warning"]:
-        meat = np.zeros((design.shape[1], design.shape[1]), dtype=float)
-        for value in _safe_unique_values(clusters, dropna=True):
-            score = score_rows[clusters.to_numpy() == value].sum(axis=0)
-            meat += np.outer(score, score)
-        count = _safe_nunique(clusters, dropna=True)
+        meat, count = _cluster_meat(score_rows, clusters)
         covariance = bread @ meat @ bread * (count / (count - 1))
         covariance_type = f"кластерные sandwich-интервалы по {clusters.name!r} с нормальной аппроксимацией"
         if cluster_warning["decision"] == "warning":
@@ -854,11 +862,8 @@ def _fit_poisson_specification(
     score_rows = design * (y - mean)[:, None]
     cluster_warning = _cluster_warning(clusters)
     if clusters is not None and _safe_nunique(clusters, dropna=True) >= CAUSAL_HEURISTIC_THRESHOLDS["cluster_min_warning"]:
-        meat = np.zeros((design.shape[1], design.shape[1]), dtype=float)
-        for value in _safe_unique_values(clusters, dropna=True):
-            score = score_rows[clusters.to_numpy() == value].sum(axis=0)
-            meat += np.outer(score, score)
-        covariance = bread @ meat @ bread * (_safe_nunique(clusters, dropna=True) / (_safe_nunique(clusters, dropna=True) - 1))
+        meat, count = _cluster_meat(score_rows, clusters)
+        covariance = bread @ meat @ bread * (count / (count - 1))
         covariance_type = f"кластерные sandwich-интервалы по {clusters.name!r} с нормальной аппроксимацией"
         if cluster_warning["decision"] == "warning":
             covariance_type += "; мало кластеров, используйте bootstrap по кластерам"

@@ -263,6 +263,13 @@ def format_html_report(
         _metric("Временных", summary["time_columns"]),
         "</section>",
         _report_nav_html("predictive_uncertainty" in report),
+        _tabbed_section("data", '<section class="band report-section"><details class="compact-details">'
+                        '<summary>Память процесса и контейнера по этапам</summary>'
+                        '<p>До сборки HTML, замеры примерно раз в 50 мс. RSS и cgroup не складываются.</p>'
+                        + _result_table_html([{"Этап": row["stage"], "Секунды": row["seconds"],
+                                               "RSS, МиБ": row["rss_mib"], "cgroup, МиБ": row["cgroup_mib"]}
+                                              for row in report["resource_plan"]["runtime"]["stages"]])
+                        + '</details></section>') if report.get("resource_plan", {}).get("runtime") else "",
         _tabbed_section("data", '<section class="band report-section"><details class="compact-details"><summary>Время и память методов</summary>'
                        "<p>RSS всего процесса с шагом около 50 мс. Короткие пики могут быть пропущены. "
                        "Без psutil доступно только время. Повторы относятся к разным постановкам.</p>"

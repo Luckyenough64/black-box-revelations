@@ -43,13 +43,16 @@ def _build_profile(
     for raw_name in df.columns:
         name = str(raw_name)
         series = df[raw_name]
-        non_null = series.dropna()
-        profile_values = _hashable_profile_series(non_null)
-        unique_count = _safe_nunique(profile_values, dropna=True)
         missing_count = int(series.isna().sum())
+        non_null = series.dropna() if missing_count else series
+        has_nested = series.dtype == object and _has_nested_profile_values(non_null, sample_size=len(non_null))
+        profile_values = _hashable_profile_series(non_null) if has_nested else non_null
+        counts = profile_values.value_counts(sort=False)
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            counts = counts[counts > 0]
+        unique_count = len(counts)
         missing_rate = 0.0 if rows == 0 else float(missing_count / rows)
         uniqueness_rate = 0.0 if non_null.empty else float(unique_count / len(non_null))
-        has_nested = _has_nested_profile_values(non_null)
         description = str((column_descriptions or {}).get(name, ""))
         if has_nested:
             nested_value_columns.append(name)
@@ -62,7 +65,7 @@ def _build_profile(
         is_status_code = bool(is_numeric and 1 < unique_count <= 12 and _looks_like_status_code(name))
         is_service_flag = bool(is_binary and _looks_like_service_flag(name, description))
         is_constant = unique_count <= 1
-        is_near_constant = _is_near_constant(non_null)
+        is_near_constant = bool(unique_count > 1 and counts.max() / len(non_null) >= 0.995)
         is_unique_identifier = bool(is_id_like and rows > 0 and uniqueness_rate >= 0.98)
         is_repeated_entity = bool(is_id_like and unique_count > 1 and uniqueness_rate < 0.98)
 
@@ -118,8 +121,9 @@ def _build_profile(
         elif not is_id_like:
             card["top_values"] = [
                 {"value": _format_profile_value(value), "count": int(count)}
-                for value, count in _safe_value_counts(profile_values, dropna=True).head(5).items()
+                for value, count in counts.nlargest(5).items()
             ]
+        del counts
         if is_time and not non_null.empty:
             parsed_dates = pd.to_datetime(non_null, errors="coerce")
             placeholder_rate = float(

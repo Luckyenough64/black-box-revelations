@@ -1916,6 +1916,81 @@ def run_conformal_validation(replications=100, seed=42):
     return results
 
 
+def run_load_validation(rows=2_000_000, columns=167, seed=42, memory_budget_mb=None):
+    """Отдельный нагрузочный прогон полного отчёта без LLM, только синтетические данные."""
+    import time
+    import numpy as np
+    import pandas as pd
+
+    if rows < 150 or columns < 5:
+        raise ValueError("Нужно минимум 150 строк и 5 колонок.")
+    if memory_budget_mb is not None and rows * (columns + 32) > memory_budget_mb * 2**20:
+        raise MemoryError("Даже исходные данные могут превысить бюджет.")
+    rng = np.random.default_rng(seed)
+    base = rng.normal(size=rows)
+    data = {"user_id": np.arange(rows) // 2, "baseline_value": base,
+            "target": rng.binomial(1, 1 / (1 + np.exp(-base))),
+            "age": rng.integers(18, 75, rows), "weight": rng.normal(size=rows)}
+    for j in range(columns - len(data)):
+        data[f"service_{j}_flag"] = pd.Categorical.from_codes(
+            rng.integers(0, 2, size=rows, dtype=np.int8), categories=["off", "on"])
+    frame = pd.DataFrame(data, copy=False)
+    start = time.perf_counter()
+    report = bbr.reveal_dataframe(frame, memory_budget_mb=memory_budget_mb)
+    runtime = report["resource_plan"]["runtime"]
+    checks = {"shape": report["summary"]["rows"] == rows and report["summary"]["columns"] == columns,
+              "html": bool(report["html"]), "trace": bool(runtime["stages"]),
+              "profile": any(row["stage"] == "profile" for row in runtime["stages"])}
+    return {"passed": all(checks.values()), "checks": checks, "rows": rows, "columns": columns,
+            "seconds": time.perf_counter() - start, "runtime": runtime}
+
+
+def run_performance_validation(seed=42):
+    """Независимая сверка групповых операций с исходными циклами."""
+    import numpy as np
+    import pandas as pd
+    from black_box_revelations_did import _did_adoption_audit
+    from black_box_revelations_regression import (
+        _cluster_meat, _fit_logistic_specification, _fit_poisson_specification,
+    )
+
+    rng = np.random.default_rng(seed)
+    n = 1200
+    x = np.column_stack((np.ones(n), rng.normal(size=(n, 2))))
+    ids = pd.Series(rng.integers(0, 130, n)).astype(str)
+    results = {}
+    for binary in (True, False):
+        y = rng.binomial(1, 0.4, n) if binary else rng.poisson(1.7, n)
+        fit = (_fit_logistic_specification(y, x, list("abc"), clusters=ids) if binary else
+               _fit_poisson_specification(y, x, list("abc"), offset=np.zeros(n), clusters=ids))
+        mean = fit["probability" if binary else "predicted"]
+        weights = mean * (1 - mean) if binary else mean
+        bread = np.linalg.pinv(x.T @ (x * weights[:, None]))
+        scores = x * (y - mean)[:, None]
+        direct = np.zeros((3, 3))
+        for key in ids.unique():
+            score = scores[ids.to_numpy() == key].sum(axis=0)
+            direct += np.outer(score, score)
+        meat, count = _cluster_meat(scores, ids)
+        se = np.sqrt(np.diag(bread @ direct @ bread * ids.nunique() / (ids.nunique() - 1)))
+        results["Logistic" if binary else "Poisson"] = bool(
+            fit["converged"] and count == ids.nunique()
+            and np.allclose(meat, direct, atol=1e-10, rtol=1e-10)
+            and np.allclose(se, [row["std_error"] for row in fit["rows"]], atol=0.000051, rtol=0))
+    panel = pd.DataFrame({"unit": ids, "time": rng.permutation(n), "d": rng.binomial(1, 0.3, n)})
+    actual = _did_adoption_audit(panel, "unit", "time", "d")
+    dates, reversals = [], 0
+    for _, group in panel.sort_values("time").groupby("unit"):
+        treated = group.loc[group.d == 1, "time"]
+        if not treated.empty:
+            dates.append(treated.min())
+        reversals += int((group.d.diff() < 0).any())
+    results["DiD"] = (actual["reversals"] == reversals and actual["cohorts"] == len(set(dates))
+                      and actual["treated_entities"] == len(dates)
+                      and actual["never_treated_entities"] == ids.nunique() - len(dates))
+    return results
+
+
 def run_scaling_validation(seed=20260615):
     """Сверка с прямыми расчётами без блочных и накопительных оптимизаций."""
     from black_box_revelations_common import _block_lstsq

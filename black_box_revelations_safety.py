@@ -268,7 +268,18 @@ def _build_method_safety_matrix(
         ),
     ]
     deferred = profile.get("resource_plan", {}).get("deferred", {})
+    log_keys = [c["name"] for c in profile.get("column_cards", [])
+                if c.get("is_repeated_entity") or c["name"].lower() == "sku"]
+    dates = profile.get("time_columns", [])
     for row in matrix:
+        if (row["method"] in ("Kaplan-Meier", "Cox Proportional Hazards")
+                and not duration and log_keys and dates):
+            hint = (f"Возможен журнал событий ({log_keys[0]}, {dates[0]}). "
+                    "Подготовьте одну строку на эпизод: ключ объекта, начало, длительность до события "
+                    "или конца наблюдения и event (1 — событие, 0 — правое цензурирование). "
+                    "Задайте правило повторных эпизодов и проверьте зависимость внутри объекта.")
+            row["why"] = hint
+            row["data_needed"]["next_dataframe_steps"] = [hint]
         if row["method"] in deferred:
             reason = deferred[row["method"]]
             row.update(decision="blocked", resource_blocked=True, why=reason + " " + row["why"])

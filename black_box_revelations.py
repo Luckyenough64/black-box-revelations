@@ -32,6 +32,7 @@ from black_box_revelations_table_ops import safe_value_counts as _safe_value_cou
 from dataclasses import asdict as _conformal_dict
 from black_box_revelations_conformal import ConformalConfig, ConformalResult, discover_prediction, evaluate_conformal, prediction_gate
 from black_box_revelations_resources import measure, plan_resources
+from black_box_revelations_resources import monitor_run, runtime_snapshot, runtime_stage
 from black_box_revelations_common import (
     CAUSAL_HEURISTIC_THRESHOLDS,
     FORMULA_LIKE_CORRELATION_THRESHOLD,
@@ -112,6 +113,7 @@ def _build_progress_emitter(progress: bool | ProgressCallback) -> ProgressCallba
 
 
 def _emit_progress(emit: ProgressCallback, stage: str, message: str, **details: Any) -> None:
+    runtime_stage(stage)
     event = {
         "stage": stage,
         "message": message,
@@ -206,6 +208,7 @@ def _finalize_llm_status(status: dict[str, Any], markup: dict[str, Any] | None) 
     return finalized
 
 
+@monitor_run
 def reveal_dataframe(
     df: pd.DataFrame,
     api_token: str | None = None,
@@ -268,6 +271,8 @@ def reveal_dataframe(
                                                 isinstance(conformal, ConformalConfig) or
                                                 (conformal == "auto_full" and normalized_context.analysis_mode != "confirmatory")))
     _emit_progress(emit, "resources", f"Режим {resources['mode']}, оценка памяти: {resources['estimated_mib']} МиБ.")
+    if resources["container_exceeded"]:
+        raise MemoryError(f"cgroup: свободно {resources['container']['available_mib']:.1f} МиБ, дополнительно нужно около {resources['extra_mib']} МиБ.")
     if resources["over_budget"]:
         raise MemoryError(f"Оценка {resources['estimated_mib']} МиБ превышает бюджет {memory_budget_mb} МиБ.")
     uncertainty = None
@@ -281,10 +286,12 @@ def reveal_dataframe(
         if normalized_context.analysis_mode != "confirmatory":
             if allow_large:
                 _emit_progress(emit, "conformal_full", f"Автопоиск на всех строках ({len(df):,}). Возможен высокий расход памяти и времени.")
+            runtime_stage("prediction_search")
             try:
                 prediction_df, conformal, strategy = discover_prediction(
                     df, entity=normalized_context.entity, time=normalized_context.time,
                     outcome=normalized_context.outcome, allow_large=allow_large,
+                    descriptions=descriptions,
                 )
             except (TypeError, ValueError, ArithmeticError, IndexError, KeyError, RuntimeError):
                 strategy = "Автопоиск остановлен. Проверьте типы признаков и ключи разбиения."
@@ -447,6 +454,18 @@ def reveal_dataframe(
         else deterministic_method_cards
     )
     insights = _normalize_insights(insights)
+    # Пример расчёта регрессии берём из текущей постановки, а не из свободного ответа LLM.
+    templates = {card["method"]: card for card in deterministic_method_cards}
+    if method_cards is not deterministic_method_cards:
+        aligned = []
+        for card in method_cards:
+            method = _canonical_method_name(str(card.get("method", "")))
+            if method in ("OLS", "Logistic Regression", "Poisson Regression"):
+                if method in templates:
+                    aligned.append(templates[method])
+            else:
+                aligned.append(card)
+        method_cards = aligned or deterministic_method_cards
     method_cards = _filter_method_cards_by_safety(
         _filter_method_cards_by_specification(
             _enrich_method_cards(method_cards, method_priority, roles),
@@ -548,6 +567,8 @@ def reveal_dataframe(
         ),
     }
 
+    runtime_stage("render")
+    resources["runtime"] = runtime_snapshot()
     report["html"] = _reporting_module.format_html_report(report)
     report = _json_safe(report)
     if html_path:
@@ -2136,13 +2157,13 @@ def _filter_method_cards_by_specification(
     candidate_outcomes = roles.get("outcome_candidates", [])
     result: list[dict[str, Any]] = []
     for card in cards:
-        text = " ".join(
-            str(card.get(key, ""))
-            for key in ("research_question", "example", "why", "what_it_gives")
-        ).lower()
-        mentioned = [name for name in candidate_outcomes if name.lower() in text]
-        mismatched = bool(primary_outcome and mentioned and primary_outcome not in mentioned)
-        if mismatched:
+        if primary_outcome and card.get("outcome") not in (None, "", primary_outcome):
+            continue
+        def conflicts(value):
+            words = set(re.findall(r"\w+", str(value).casefold()))
+            return (primary_outcome and primary_outcome.casefold() not in words
+                    and any(name.casefold() in words for name in candidate_outcomes))
+        if any(conflicts(card.get(key, "")) for key in ("research_question", "example")):
             continue
         updated = dict(card)
         updated["outcome"] = primary_outcome
