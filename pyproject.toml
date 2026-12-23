@@ -1,12 +1,12 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "black-box-revelations"
-version = "0.3.0"
+version = "0.3.1"
 description = "Python-first dataframe research navigator with strict statistical and causal feasibility checks."
-readme = "README.md"
+readme = "README.en.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,6 +15,11 @@ dependencies = [
     "numpy>=1.23",
     "tomli>=2.0; python_version < '3.11'",
 ]
+
+[project.urls]
+Repository = "https://github.com/Luckyenough64/black-box-revelations"
+Issues = "https://github.com/Luckyenough64/black-box-revelations/issues"
+Changelog = "https://github.com/Luckyenough64/black-box-revelations/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 monitor = ["psutil>=5.9"]

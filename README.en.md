@@ -1,19 +1,20 @@
 # Black Box Revelations
 
-[Русский](README.md) | **English**
+[Русский](https://github.com/Luckyenough64/black-box-revelations/blob/main/README.md) | **English**
 
 Explore a pandas DataFrame, identify research questions and check which analyses
 the data can support. The report separates descriptive patterns, predictions
 and causal candidates. A regression coefficient alone does not establish causality.
 
-![Report preview](docs/assets/report-preview.svg)
+![Report preview](https://raw.githubusercontent.com/Luckyenough64/black-box-revelations/main/docs/assets/report-preview.svg)
 
 ## Quick start
 
-From the repository root with Python 3.10 or later:
+With Python 3.10 or later, install from PyPI after publication
+(`python -m pip install -e .` from the repository before publication):
 
 ```bash
-python -m pip install -e .
+python -m pip install black-box-revelations
 black-box-revelations-web
 ```
 
@@ -42,7 +43,7 @@ Exploratory findings need independent confirmation. The HTML is in Russian.
 
 ## Optional model assistance
 
-Install `python -m pip install -e ".[llm]"` to generate questions via an
+Install `python -m pip install "black-box-revelations[llm]"` to generate questions via an
 OpenAI-compatible endpoint. Without credentials no model is required.
 
 ```python
@@ -66,7 +67,7 @@ Missing optional packages produce a prediction_search hint instead of an empty
 tab in default mode. Explicit configurations and auto_full retain diagnostics.
 Missing entity IDs stop automatic prediction without aborting exploration.
 
-Install `python -m pip install -e ".[conformal]"`. By default, reveal_dataframe(df)
+Install `python -m pip install "black-box-revelations[conformal]"`. By default, reveal_dataframe(df)
 tries one training-only task before exploration (150–500,000 rows).
 For larger inputs, pass `conformal="auto_full"` to accept higher memory and
 runtime costs without subsampling the prediction branch. It uses
@@ -139,5 +140,5 @@ python -m pip install -e ".[dev,conformal]"
 python -m pytest tests -q
 ```
 
-[Examples](EXAMPLES.md) · [Research context](RESEARCH_CONTEXT.md) ·
-[Method specification](ALGORITHM_SPECIFICATION.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
+[Examples](https://github.com/Luckyenough64/black-box-revelations/blob/main/EXAMPLES.md) · [Research context](https://github.com/Luckyenough64/black-box-revelations/blob/main/RESEARCH_CONTEXT.md) ·
+[Method specification](https://github.com/Luckyenough64/black-box-revelations/blob/main/ALGORITHM_SPECIFICATION.md) · [Changelog](https://github.com/Luckyenough64/black-box-revelations/blob/main/CHANGELOG.md) · [MIT](https://github.com/Luckyenough64/black-box-revelations/blob/main/LICENSE)
