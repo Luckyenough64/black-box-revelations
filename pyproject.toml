@@ -66,6 +66,7 @@ py-modules = [
     "black_box_revelations_stats",
     "black_box_revelations_survival",
     "black_box_revelations_table_ops",
+    "black_box_revelations_translations",
     "black_box_revelations_web",
     "data_shape_examples",
     "ideal_research_scenarios",

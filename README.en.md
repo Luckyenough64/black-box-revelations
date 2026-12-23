@@ -14,6 +14,10 @@ and causal candidates. A regression coefficient alone does not establish causali
 
 ## Quick start
 
+HTML defaults to Russian. Set `language="en"` for English using the same layout.
+Built-in labels are localized offline. Code, data and unmatched phrases may retain
+their original language. When enabled, the LLM is asked for English narratives.
+
 Install from PyPI with Python 3.10 or later and start the local UI:
 
 ```bash
@@ -28,7 +32,7 @@ import pandas as pd
 from black_box_revelations import reveal_dataframe
 
 df = pd.read_csv("data.csv")
-report = reveal_dataframe(df, html_path="report.html", progress=True)
+report = reveal_dataframe(df, language="en", html_path="report.html", progress=True)
 print(report["reliability_summary"])
 ```
 

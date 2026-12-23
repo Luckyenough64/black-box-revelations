@@ -7,15 +7,15 @@
   <text x="70" y="80" font-family="Arial, sans-serif" font-size="30" font-weight="700" fill="#ffffff">Black Box Revelations</text>
   <text x="430" y="79" font-family="Arial, sans-serif" font-size="16" fill="#cbd5e1">research navigator report</text>
   <rect x="70" y="138" width="230" height="508" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="96" y="178" font-family="Arial, sans-serif" font-size="18" font-weight="700" fill="#111827">Навигация</text>
-  <text x="96" y="222" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Исследовательские вопросы</text>
-  <text x="96" y="258" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Микро-исследования</text>
-  <text x="96" y="294" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Матрица безопасности</text>
-  <text x="96" y="330" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Что нужно добавить</text>
-  <text x="96" y="366" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Словарь терминов</text>
+  <text x="96" y="178" font-family="Arial, sans-serif" font-size="18" font-weight="700" fill="#111827">Navigation</text>
+  <text x="96" y="222" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Research questions</text>
+  <text x="96" y="258" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Mini studies</text>
+  <text x="96" y="294" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Method safety matrix</text>
+  <text x="96" y="330" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Data needed</text>
+  <text x="96" y="366" font-family="Arial, sans-serif" font-size="15" fill="#334155">• Glossary</text>
   <rect x="330" y="138" width="792" height="124" rx="12" fill="#eef6ff" stroke="#c7ddff"/>
-  <text x="358" y="178" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#0f172a">Что видно в данных</text>
-  <text x="358" y="212" font-family="Arial, sans-serif" font-size="16" fill="#334155">Профиль, роли колонок, первичные ассоциации и проверяемые маршруты.</text>
+  <text x="358" y="178" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#0f172a">What the data shows</text>
+  <text x="358" y="212" font-family="Arial, sans-serif" font-size="16" fill="#334155">Column profiles, suggested roles, initial associations and testable hypotheses.</text>
   <rect x="358" y="230" width="96" height="20" rx="10" fill="#16a34a"/>
   <text x="374" y="245" font-family="Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">ready</text>
   <rect x="466" y="230" width="96" height="20" rx="10" fill="#d97706"/>
@@ -23,21 +23,21 @@
   <rect x="574" y="230" width="108" height="20" rx="10" fill="#dc2626"/>
   <text x="590" y="245" font-family="Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">blocked</text>
   <rect x="330" y="292" width="376" height="354" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
-  <text x="358" y="332" font-family="Arial, sans-serif" font-size="19" font-weight="700" fill="#111827">Матрица безопасности</text>
+  <text x="358" y="332" font-family="Arial, sans-serif" font-size="19" font-weight="700" fill="#111827">Method safety matrix</text>
   <rect x="358" y="362" width="320" height="44" rx="8" fill="#f0fdf4" stroke="#bbf7d0"/>
-  <text x="378" y="390" font-family="Arial, sans-serif" font-size="15" fill="#166534">A/B Test: можно после проверок</text>
+  <text x="378" y="390" font-family="Arial, sans-serif" font-size="15" fill="#166534">A/B test: run after checks</text>
   <rect x="358" y="422" width="320" height="44" rx="8" fill="#fffbeb" stroke="#fde68a"/>
-  <text x="378" y="450" font-family="Arial, sans-serif" font-size="15" fill="#92400e">OLS: черновой маршрут</text>
+  <text x="378" y="450" font-family="Arial, sans-serif" font-size="15" fill="#92400e">OLS: draft analysis</text>
   <rect x="358" y="482" width="320" height="74" rx="8" fill="#fef2f2" stroke="#fecaca"/>
-  <text x="378" y="512" font-family="Arial, sans-serif" font-size="15" fill="#991b1b">DiD: нужен panel, time, entity</text>
-  <text x="378" y="536" font-family="Arial, sans-serif" font-size="13" fill="#7f1d1d">и pre-period для проверки трендов</text>
+  <text x="378" y="512" font-family="Arial, sans-serif" font-size="15" fill="#991b1b">DiD: panel data with IDs and dates</text>
+  <text x="378" y="536" font-family="Arial, sans-serif" font-size="13" fill="#7f1d1d">and pre-treatment data to check trends</text>
   <rect x="746" y="292" width="376" height="354" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
-  <text x="774" y="332" font-family="Arial, sans-serif" font-size="19" font-weight="700" fill="#111827">Микро-исследование</text>
-  <text x="774" y="370" font-family="Arial, sans-serif" font-size="15" fill="#334155">Гипотеза → метод → проверки →</text>
-  <text x="774" y="396" font-family="Arial, sans-serif" font-size="15" fill="#334155">что можно и нельзя сказать.</text>
+  <text x="774" y="332" font-family="Arial, sans-serif" font-size="19" font-weight="700" fill="#111827">Mini study</text>
+  <text x="774" y="370" font-family="Arial, sans-serif" font-size="15" fill="#334155">Hypothesis → method → checks →</text>
+  <text x="774" y="396" font-family="Arial, sans-serif" font-size="15" fill="#334155">what you can and cannot conclude.</text>
   <line x1="774" y1="434" x2="1082" y2="434" stroke="#e2e8f0"/>
   <text x="774" y="474" font-family="Arial, sans-serif" font-size="15" font-weight="700" fill="#111827">Publication contract</text>
-  <text x="774" y="504" font-family="Arial, sans-serif" font-size="14" fill="#475569">Даже рассчитанный коэффициент</text>
-  <text x="774" y="528" font-family="Arial, sans-serif" font-size="14" fill="#475569">публикуется только если прошел</text>
-  <text x="774" y="552" font-family="Arial, sans-serif" font-size="14" fill="#475569">границы интерпретации.</text>
+  <text x="774" y="504" font-family="Arial, sans-serif" font-size="14" fill="#475569">The report shows a coefficient only</text>
+  <text x="774" y="528" font-family="Arial, sans-serif" font-size="14" fill="#475569">when the evidence supports its</text>
+  <text x="774" y="552" font-family="Arial, sans-serif" font-size="14" fill="#475569">stated interpretation.</text>
 </svg>

@@ -365,7 +365,7 @@ def test_readme_has_public_github_entry_points() -> None:
     for marker in (
         "actions/workflows/ci.yml/badge.svg",
         "## TL;DR",
-        "docs/assets/report-preview.svg",
+        "docs/assets/report-preview.ru.svg",
         "EXAMPLES.md",
         "QUICKSTART.md",
         "LOCAL_WEB_UI.md",

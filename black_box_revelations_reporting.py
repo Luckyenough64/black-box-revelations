@@ -200,11 +200,20 @@ def _multiple_testing_summary_html(multiplicity: dict[str, Any]) -> str:
     )
 
 
+def normalize_language(language: str) -> str:
+    """Проверяет язык до начала расчётов и сетевых вызовов."""
+    if not isinstance(language, str) or language.strip().lower() not in ("ru", "en"):
+        raise ValueError("language: выберите 'ru' или 'en'.")
+    return language.strip().lower()
+
+
 def format_html_report(
     report: dict[str, Any],
     glossary: list[tuple[tuple[str, ...], str, str]] | None = None,
+    *, language: str = "ru",
 ) -> str:
     """Рендерит публичный single-file HTML-отчёт."""
+    language = normalize_language(language)
     glossary = GLOSSARY if glossary is None else glossary
     summary = report["summary"]
     roles = report["column_understanding"]
@@ -559,6 +568,10 @@ def format_html_report(
             "</html>",
         ]
     )
-    return "\n".join(html)
+    document = "\n".join(html)
+    if language.strip().lower() == "en":
+        from black_box_revelations_translations import english_html
+        return english_html(document, report)
+    return document
 
 

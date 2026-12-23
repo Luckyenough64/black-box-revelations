@@ -10,6 +10,28 @@ import black_box_revelations_reporting_styles as reporting_styles
 from black_box_revelations import reveal_dataframe
 
 
+def test_html_language(tmp_path):
+    import pytest
+    df = SCENARIOS["ideal_ab"]()
+    ru = reveal_dataframe(df)
+    path = tmp_path / "report.html"
+    en = reveal_dataframe(df, language="EN", html_path=str(path))
+    assert '<html lang="ru">' in ru["html"]
+    assert '<html lang="en">' in en["html"] == path.read_text(encoding="utf-8")
+    assert "Method safety matrix" in en["html"]
+    assert en["reliability_summary"] == ru["reliability_summary"]
+    original = reporting.format_html_report(ru, language="ru")
+    translated = reporting.format_html_report(ru, language="en")
+    tags = lambda html: re.findall(r"</?[a-zA-Z0-9-]+", html)
+    assert tags(original) == tags(translated)
+    for pattern in (r"<code.*?</code>", r"<script.*?</script>", r"<style.*?</style>"):
+        assert re.findall(pattern, original, re.S) == re.findall(pattern, translated, re.S)
+    prose = re.sub(r"<code.*?</code>", "", translated, flags=re.S)
+    assert not re.search("[а-яА-Я]", prose)
+    with pytest.raises(ValueError, match="language"):
+        reveal_dataframe(df, language="fr")
+
+
 def _ru(value: str) -> str:
     return value.encode("ascii").decode("unicode_escape")
 

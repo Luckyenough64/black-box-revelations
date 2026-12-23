@@ -222,13 +222,17 @@ def reveal_dataframe(
     conformal: ConformalConfig | str | None = "auto",
     large_data: str = "auto",
     memory_budget_mb: float | None = None,
+    language: str = "ru",
 ) -> dict[str, Any]:
     """Возвращает компактный отчет по датафрейму.
+
+    language задаёт язык HTML (ru или en), не меняя расчёты и текстовый отчёт.
 
     Если переданы `api_token`, `llm_gateway` и `model`, функция дополнительно
     отправляет агрегированное описание колонок в OpenAI-compatible модель.
     Сырые строки датафрейма в модель не отправляются.
     """
+    language = _reporting_module.normalize_language(language)
     emit = _build_progress_emitter(progress)
     _emit_progress(emit, "start", "Проверяю входной датафрейм.")
     if not isinstance(df, pd.DataFrame):
@@ -346,6 +350,7 @@ def reveal_dataframe(
                 roles=inferred_roles,
                 associations=associations,
                 llm_provider=resolved_llm_provider,
+                language=language,
             )
             llm_markup = _sanitize_llm_markup(
                 llm_markup,
@@ -570,7 +575,7 @@ def reveal_dataframe(
 
     runtime_stage("render")
     resources["runtime"] = runtime_snapshot()
-    report["html"] = _reporting_module.format_html_report(report)
+    report["html"] = _reporting_module.format_html_report(report, language=language)
     report = _json_safe(report)
     if html_path:
         _emit_progress(emit, "write_html", "Сохраняю HTML-отчёт.", path=str(html_path))
@@ -3765,12 +3770,15 @@ def _ask_llm_for_markup(
     roles: dict[str, list[str]],
     associations: list[dict[str, Any]],
     llm_provider: LLMProvider,
+    language: str = "ru",
 ) -> dict[str, Any]:
     prompt = _llm_module.build_dataframe_markup_prompt(
         profile=profile,
         roles=roles,
         associations=associations,
     )
+    if language == "en":
+        prompt += "\nWrite narrative fields in English. Keep all schema keys, enums and column names unchanged."
     try:
         return llm_provider.generate_json(prompt, schema_name="dataframe_markup")
     except Exception as exc:
