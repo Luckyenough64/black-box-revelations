@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from time import perf_counter
 from typing import Any, Mapping
 
 import pandas as pd
@@ -40,17 +41,24 @@ def _build_profile(
     warnings: list[str] = []
     nested_value_columns: list[str] = []
 
+    timings = []
     for raw_name in df.columns:
+        started = perf_counter()
         name = str(raw_name)
         series = df[raw_name]
         missing_count = int(series.isna().sum())
         non_null = series.dropna() if missing_count else series
-        has_nested = series.dtype == object and _has_nested_profile_values(non_null, sample_size=len(non_null))
+        # Для однородного текста pandas проверяет весь массив без цикла Python.
+        has_nested = (series.dtype == object
+                      and pd.api.types.infer_dtype(non_null, skipna=False) not in ("string", "bytes")
+                      and _has_nested_profile_values(non_null, sample_size=len(non_null)))
+        prepared = perf_counter()
         profile_values = _hashable_profile_series(non_null) if has_nested else non_null
         counts = profile_values.value_counts(sort=False)
         if isinstance(series.dtype, pd.CategoricalDtype):
             counts = counts[counts > 0]
         unique_count = len(counts)
+        counted = perf_counter()
         missing_rate = 0.0 if rows == 0 else float(missing_count / rows)
         uniqueness_rate = 0.0 if non_null.empty else float(unique_count / len(non_null))
         description = str((column_descriptions or {}).get(name, ""))
@@ -134,6 +142,8 @@ def _build_profile(
             card["placeholder_date_rate"] = round(placeholder_rate, 4)
 
         column_cards.append(card)
+        timings.append({"Колонка": name, "Подготовка, с": prepared - started,
+                        "Частоты, с": counted - prepared, "Всего, с": perf_counter() - started})
 
     if rows < 30:
         warnings.append("В данных меньше 30 строк; статистические выводы будут хрупкими.")
@@ -187,7 +197,26 @@ def _build_profile(
             f"Найдены служебные или производные флаги: {', '.join(service_flags[:5])}. Их нельзя считать независимым воздействием без проверки правил расчёта."
         )
 
+    names = {str(c).lower(): str(c) for c in df.columns}
+    for key, name in names.items():
+        if key.startswith(("previous", "prev_")) and key.split("_", 1)[-1] != key:
+            current = key.split("_", 1)[1]
+        elif key.startswith("previous"):
+            current = key[8:]
+        else:
+            continue
+        if current in names and time_columns:
+            warnings.append(f"Возможен журнал переходов {name} → {names[current]}. Проверьте, записаны ли "
+                            "только изменения. Сравните время до восстановления и повторного отключения, "
+                            "учитывая незавершённые эпизоды и границы наблюдения.")
+    volumes = [n for k, n in names.items() if k.endswith(("_total", "_volume"))]
+    events = [n for k, n in names.items() if k.endswith(("_sum", "_cnt", "_count"))]
+    if volumes and events:
+        warnings.append(f"Проверьте зависимость от объёма: {events[0]} может расти вместе с {volumes[0]} "
+                        "просто из-за числа возможностей. Перед расчётом доли проверьте общий период, "
+                        "единицу наблюдения и ненулевой знаменатель.")
     return {
+        "column_timings": timings,
         "rows": rows,
         "columns": int(len(df.columns)),
         "column_cards": column_cards,

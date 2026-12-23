@@ -39,14 +39,19 @@ def _sample_ratio_mismatch_check(
     left_n: int,
     right_n: int,
     *,
-    expected_right_share: float = 0.5,
-    source: str = "fallback_50_50",
+    expected_right_share: float | None = None,
+    source: str = "explicit",
 ) -> dict[str, Any]:
     """Проверяет отклонение размеров групп от планового распределения."""
+    if expected_right_share is None or source == "unknown":
+        source = "unknown"
+        return {"source": source, "decision": "unknown", "calculated": False,
+                "p_value": None, "reason": "Нет плановой доли второй группы. SRM не проверен."}
     total = left_n + right_n
     if total <= 0:
         return {"calculated": False, "decision": "insufficient", "p_value": None}
-    expected_right_share = min(max(float(expected_right_share), 0.01), 0.99)
+    if not 0 < expected_right_share < 1:
+        raise ValueError("Плановая доля должна быть строго между 0 и 1.")
     expected_left = total * (1 - expected_right_share)
     expected_right = total * expected_right_share
     chi_square = ((left_n - expected_left) ** 2 / expected_left) + ((right_n - expected_right) ** 2 / expected_right)
@@ -56,7 +61,7 @@ def _sample_ratio_mismatch_check(
         "expected_allocation": f"{(1 - expected_right_share) * 100:.1f}/{expected_right_share * 100:.1f}",
         "source": source,
         "chi_square": _round_float(chi_square),
-        "p_value": _round_float(p_value),
+        "p_value": p_value,
         "decision": "failed" if p_value < 0.01 else "ok",
     }
 
@@ -343,7 +348,7 @@ def _build_ab_guardrail_audit(
             continue
         category_adjusted = _holm_adjustment([float(row["p_value"]) for row in category_rows])
         for row, adjusted_p in zip(category_rows, category_adjusted):
-            row["p_value_adjusted_holm"] = _round_float(adjusted_p)
+            row["p_value_adjusted_holm"] = adjusted_p
         comparisons.append(
             {
                 "metric": metric,
@@ -356,7 +361,7 @@ def _build_ab_guardrail_audit(
         )
     adjusted = _holm_adjustment([float(row["p_value"]) for row in comparisons])
     for row, adjusted_p in zip(comparisons, adjusted):
-        row["p_value_adjusted_holm"] = _round_float(adjusted_p)
+        row["p_value_adjusted_holm"] = adjusted_p
     return {
         "calculated": bool(comparisons),
         "comparisons": comparisons,
@@ -399,7 +404,7 @@ def _build_ab_certification(
         },
         {
             "code": "planned_allocation",
-            "status": "passed" if allocation_source != "fallback_50_50" else "warning",
+            "status": "passed" if allocation_source != "unknown" else "warning",
             "evidence": allocation_source,
         },
         {
@@ -524,7 +529,7 @@ def _find_ab_baseline_columns(
 def _find_planned_allocation(
     df: pd.DataFrame,
     context: Mapping[str, Any] | None = None,
-) -> tuple[float, str]:
+) -> tuple[float | None, str]:
     """Ищет явную постоянную плановую долю правой экспериментальной группы."""
     explicit = (context or {}).get("planned_treatment_share")
     if explicit is not None:
@@ -542,7 +547,7 @@ def _find_planned_allocation(
             if re.search(r"(control|left)", name, re.I):
                 value = 1 - value
             return value, name
-    return 0.5, "fallback_50_50"
+    return None, "unknown"
 
 
 def _audit_randomization_unit(
@@ -588,7 +593,7 @@ def _aggregate_ab_to_randomization_unit(
     if not unit_column or contaminated_units:
         return work[[treatment, outcome, *baseline_columns]].copy()
     aggregations = {outcome: "mean", **{name: "mean" for name in baseline_columns}}
-    return work.groupby([unit_column, treatment], as_index=False).agg(aggregations)
+    return work.groupby([unit_column, treatment], as_index=False, observed=True).agg(aggregations)
 
 
 
@@ -856,13 +861,13 @@ def build_group_comparison_pipeline(
                 "difference": _round_float(pairwise["difference"]),
                 "ci_low": _round_float(pairwise["ci_low"]),
                 "ci_high": _round_float(pairwise["ci_high"]),
-                "p_value": _round_float(pairwise["p_value"]),
+                "p_value": pairwise["p_value"],
                 "inference_method": pairwise["inference_method"],
             }
         )
     adjusted_pairwise = _holm_adjustment([float(row["p_value"]) for row in pairwise_comparisons])
     for row, adjusted_p in zip(pairwise_comparisons, adjusted_pairwise):
-        row["p_value_adjusted_holm"] = _round_float(adjusted_p)
+        row["p_value_adjusted_holm"] = adjusted_p
     left_mean = comparison["left_mean"]
     right_mean = comparison["right_mean"]
     difference = comparison["difference"]
@@ -971,7 +976,6 @@ def build_group_comparison_pipeline(
             "group": "разница",
             "n": int(len(analysis)),
             "mean": _round_float(difference),
-            "std": f"p={_round_float(comparison['p_value'])}",
         },
     ]
     if cuped["calculated"] and cuped.get("interval_coverage_reliable"):
@@ -980,7 +984,6 @@ def build_group_comparison_pipeline(
                 "group": "CUPED-разница",
                 "n": int(len(analysis)),
                 "mean": cuped["adjusted_difference"],
-                "std": f"p={cuped['p_value']}",
             }
         )
 
@@ -1028,9 +1031,19 @@ def build_group_comparison_pipeline(
             "ci_high": _round_float(comparison["ci_high"]),
             "standardized_effect": _round_float(standardized_effect),
             "relative_difference": _round_float(comparison["relative_difference"]),
-            "p_value": _round_float(comparison["p_value"]),
+            "p_value": comparison["p_value"],
             "inference_method": comparison["inference_method"],
             "randomization_unit": unit_audit,
+            "row_flow": {
+                "Исходных строк": len(df),
+                "Без группы": len(df) - len(raw_work),
+                "Без числового результата среди оставшихся": len(raw_work) - len(work),
+                "Строк перед агрегацией": len(work),
+                "Без ключа при агрегации": (int(work[unit_column].isna().sum())
+                                          if unit_column and not unit_audit["contaminated_units"] else 0),
+                "Единиц после подготовки": len(analysis),
+                "Единиц в первой паре": len(left) + len(right),
+            },
             "outcome_missingness": outcome_missingness,
             "baseline_balance": balance,
             "cuped": cuped,
@@ -1065,7 +1078,7 @@ def build_group_comparison_pipeline(
             "CUPED-интервал можно читать как строгий только если baseline был задан заранее, а не выбран автоматически по этим же данным.",
         ],
         "cautions": [
-            "Если явная плановая доля не найдена, SRM использует fallback 50/50."
+            "Без плановой доли SRM не проверяется. Укажите planned_treatment_share для второй группы."
             if randomized
             else "Разница групп не равна эффекту, если группы изначально отличались.",
             "Автоматически найденные baseline-поля необходимо предметно подтвердить как измеренные до эксперимента; auto-CUPED является диагностикой, а не строгой публикационной поправкой.",

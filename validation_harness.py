@@ -1988,6 +1988,22 @@ def run_performance_validation(seed=42):
     results["DiD"] = (actual["reversals"] == reversals and actual["cohorts"] == len(set(dates))
                       and actual["treated_entities"] == len(dates)
                       and actual["never_treated_entities"] == ids.nunique() - len(dates))
+    from unittest.mock import patch
+    from black_box_revelations_profile import _build_profile
+    from black_box_revelations_ab import _sample_ratio_mismatch_check
+
+    frame = pd.DataFrame({"text": pd.Series(["a", None, "b"] * 400, dtype=object),
+                          "mixed": ["a"] * 1199 + [[1, 2]], "number": np.arange(1200)})
+    fast = _build_profile(frame, check_duplicates=False)
+    with patch("pandas.api.types.infer_dtype", return_value="mixed"):
+        reference = _build_profile(frame, check_duplicates=False)
+    for profile in (fast, reference):
+        profile.pop("column_timings")
+    results["profile"] = fast == reference
+    known = _sample_ratio_mismatch_check(80, 20, expected_right_share=0.5)
+    unknown = _sample_ratio_mismatch_check(80, 20)
+    results["SRM"] = (known["chi_square"] == 36 and abs(known["p_value"] - 1.9731752900754e-9) < 1e-20
+                      and unknown["decision"] == "unknown" and unknown["p_value"] is None)
     return results
 
 

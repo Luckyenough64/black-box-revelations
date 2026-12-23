@@ -264,6 +264,12 @@ def format_html_report(
         "</section>",
         _report_nav_html("predictive_uncertainty" in report),
         _tabbed_section("data", '<section class="band report-section"><details class="compact-details">'
+                        '<summary>Профилирование: 15 самых медленных колонок</summary>'
+                        + _result_table_html([{k: round(v, 5) if isinstance(v, float) else v for k, v in row.items()}
+                            for row in sorted(summary.get("column_timings", []),
+                                              key=lambda r: -r["Всего, с"])[:15]])
+                        + '</details></section>'),
+        _tabbed_section("data", '<section class="band report-section"><details class="compact-details">'
                         '<summary>Память процесса и контейнера по этапам</summary>'
                         '<p>До сборки HTML, замеры примерно раз в 50 мс. RSS и cgroup не складываются.</p>'
                         + _result_table_html([{"Этап": row["stage"], "Секунды": row["seconds"],

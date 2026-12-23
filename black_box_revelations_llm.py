@@ -77,7 +77,7 @@ class OpenAICompatibleProvider:
                 "model": self.model,
                 "ok": False,
                 "status": "dependency_missing",
-                "message": "Пакет openai не установлен.",
+                "message": "Не удалось импортировать openai. Проверьте ядро Jupyter и sys.executable, выполните %pip show openai и при необходимости %pip install openai. Анализ продолжен без LLM.",
             }
 
         try:

@@ -5,6 +5,24 @@ import black_box_revelations as bbr
 from black_box_revelations_conformal import discover_prediction
 
 
+def test_transition_and_volume_hints():
+    from black_box_revelations_profile import _build_profile
+    frame = pd.DataFrame({"PreviousAvailability": [1, 0], "Availability": [0, 1],
+                          "CreatedAt": pd.date_range("2020-01-01", periods=2),
+                          "tasks_total": [1, 2], "reopen_sum": [0, 1]})
+    profile = _build_profile(frame)
+    assert len(profile["column_timings"]) == 5
+    assert any("журнал переходов" in w for w in profile["warnings"])
+    assert any("знаменатель" in w for w in profile["warnings"])
+
+
+def test_small_probabilities_in_late_rows_and_diagnostics():
+    from black_box_revelations_reporting_components import _result_table_html, _pipeline_metrics_html
+    html = _result_table_html([{"n": 10}, {"n": 20, "p_value": 0.0}])
+    assert "&lt; 0.0001" in html
+    assert "&lt; 0.0001" in _pipeline_metrics_html({"srm": {"p_value": 1e-10}})
+
+
 def test_load_smoke():
     from validation_harness import run_load_validation
     assert run_load_validation(300, 10)["passed"]

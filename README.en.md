@@ -97,6 +97,12 @@ The exploratory report sees all rows: never use it to tune this evaluation.
 
 ## Large tables
 
+See the Data section for the 15 slowest columns or `report["summary"]["column_timings"]`
+for all timings. Transition logs and volume-dependent counts are flagged by name,
+not proven by the data. Two-group analyses expose row selection in `metrics.row_flow`.
+Without a planned allocation, SRM is unknown, not failed. In Jupyter, check
+`sys.executable` and `%pip show openai` in the active kernel if the SDK cannot load.
+
 Run validation_harness.run_load_validation() separately for a synthetic
 2,000,000 × 167 smoke test. Most columns are compact categories. Timing and
 RSS exclude generation and are observations, not performance guarantees.

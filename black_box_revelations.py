@@ -516,6 +516,7 @@ def reveal_dataframe(
             "numeric_columns": len(profile["numeric_columns"]),
             "time_columns": len(profile["time_columns"]),
             "warnings": profile["warnings"],
+            "column_timings": profile["column_timings"],
         },
         "columns": profile["column_cards"],
         "column_semantics": _build_column_semantics(profile, roles),
@@ -3013,7 +3014,7 @@ def _apply_multiple_testing_audit(
     adjusted = _benjamini_hochberg([float(test["p_value"]) for test in exploratory_tests])
     for test, adjusted_p in zip(exploratory_tests, adjusted):
         container = test["container"]
-        container["p_value_adjusted_bh"] = _round_float(adjusted_p)
+        container["p_value_adjusted_bh"] = adjusted_p
         container["multiple_testing_family"] = "exploratory_search"
 
     for test in tests:
@@ -3028,7 +3029,7 @@ def _apply_multiple_testing_audit(
             [float(test["p_value"]) for test in family_tests]
         )
         for test, adjusted_p in zip(family_tests, family_adjusted):
-            test["container"]["p_value_adjusted_holm"] = _round_float(adjusted_p)
+            test["container"]["p_value_adjusted_holm"] = adjusted_p
 
     for pipeline in updated_pipelines:
         typed = typed_pipelines[id(pipeline)]

@@ -28,7 +28,7 @@ def _format_p_value(value: Any) -> str:
 
 def _result_cell_text(column: Any, value: Any) -> str:
     """Применяет единый формат к p-value во всех таблицах результата."""
-    if "p_value" in str(column).lower():
+    if "p_value" in str(column).lower().replace("-", "_") or str(column) == "p":
         return _format_p_value(value)
     return "" if value is None else str(value)
 
@@ -908,7 +908,7 @@ def _pipeline_metrics_html(metrics: dict[str, Any]) -> str:
     for key, value in metrics.items():
         if key == "coefficient_audit":
             continue
-        label = escape(_metric_label(str(key)))
+        label = "Отбор строк и агрегация" if key == "row_flow" else escape(_metric_label(str(key)))
         if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
             diagnostic_items.append(
                 '<div class="check-item">'
@@ -919,7 +919,7 @@ def _pipeline_metrics_html(metrics: dict[str, Any]) -> str:
             continue
         if not isinstance(value, dict):
             scalar_items.append(
-                f'<div class="mini-metric"><strong>{label}</strong>: {escape(str(value))}</div>'
+                f'<div class="mini-metric"><strong>{label}</strong>: {escape(_result_cell_text(key, value))}</div>'
             )
             continue
         diagnostic_scalars = []
@@ -934,7 +934,7 @@ def _pipeline_metrics_html(metrics: dict[str, Any]) -> str:
                 )
             elif not isinstance(nested_value, (dict, list)):
                 diagnostic_scalars.append(
-                    f'<div class="mini-metric"><strong>{nested_label}</strong>: {escape(str(nested_value))}</div>'
+                    f'<div class="mini-metric"><strong>{nested_label}</strong>: {escape(_result_cell_text(nested_key, nested_value))}</div>'
                 )
         diagnostic_items.append(
             '<div class="check-item">'
@@ -979,7 +979,7 @@ def _decision_gates_html(gates: list[dict[str, Any]]) -> str:
 def _result_table_html(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return '<p class="muted">Нет табличного результата.</p>'
-    columns = list(rows[0].keys())
+    columns = list(dict.fromkeys(key for row in rows for key in row))
     min_width = _result_table_min_width(columns)
     table_html = (
         f'<div class="table-wrap" data-density="compact" data-row-count="{len(rows)}" data-column-count="{len(columns)}">'

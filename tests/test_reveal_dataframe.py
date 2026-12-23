@@ -2923,7 +2923,10 @@ def test_ab_fallback_allocation_prevents_strict_candidate_certification():
     report = reveal_dataframe(df)
     pipeline = next(item for item in report["research_pipelines"] if item["id"] == "ab-test")
 
-    assert pipeline["metrics"]["srm"]["source"] == "fallback_50_50"
+    srm = pipeline["metrics"]["srm"]
+    assert srm["decision"] == "unknown" and not srm["calculated"]
+    assert srm["p_value"] is None
+    assert pipeline["metrics"]["row_flow"]["Исходных строк"] == len(df)
     assert pipeline["metrics"]["certification"]["decision"] == "insufficient"
     assert pipeline["metrics"]["certification"]["support_level"] == "mvp_estimator"
 
