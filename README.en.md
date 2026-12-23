@@ -2,6 +2,10 @@
 
 [Русский](https://github.com/Luckyenough64/black-box-revelations/blob/main/README.md) | **English**
 
+[![PyPI](https://img.shields.io/pypi/v/black-box-revelations)](https://pypi.org/project/black-box-revelations/)
+[![Downloads per month](https://img.shields.io/pypi/dm/black-box-revelations)](https://pypistats.org/packages/black-box-revelations)
+[![GitHub Release](https://img.shields.io/github/v/release/Luckyenough64/black-box-revelations)](https://github.com/Luckyenough64/black-box-revelations/releases/latest)
+
 Explore a pandas DataFrame, identify research questions and check which analyses
 the data can support. The report separates descriptive patterns, predictions
 and causal candidates. A regression coefficient alone does not establish causality.
@@ -10,8 +14,7 @@ and causal candidates. A regression coefficient alone does not establish causali
 
 ## Quick start
 
-With Python 3.10 or later, install from PyPI after publication
-(`python -m pip install -e .` from the repository before publication):
+Install from PyPI with Python 3.10 or later and start the local UI:
 
 ```bash
 python -m pip install black-box-revelations

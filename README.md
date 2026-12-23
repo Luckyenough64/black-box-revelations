@@ -2,6 +2,10 @@
 
 **Русский** | [English](README.en.md)
 
+[![PyPI](https://img.shields.io/pypi/v/black-box-revelations)](https://pypi.org/project/black-box-revelations/)
+[![Downloads per month](https://img.shields.io/pypi/dm/black-box-revelations)](https://pypistats.org/packages/black-box-revelations)
+[![GitHub Release](https://img.shields.io/github/v/release/Luckyenough64/black-box-revelations)](https://github.com/Luckyenough64/black-box-revelations/releases/latest)
+
 [![CI](https://github.com/Luckyenough64/black-box-revelations/actions/workflows/ci.yml/badge.svg)](https://github.com/Luckyenough64/black-box-revelations/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 [![License](https://img.shields.io/github/license/Luckyenough64/black-box-revelations)](LICENSE)
@@ -44,7 +48,21 @@ Black Box Revelations не является causal oracle, AutoML-системо
 
 ## Установка
 
-Локально из папки проекта:
+Из [PyPI](https://pypi.org/project/black-box-revelations/) для Python 3.10 и новее:
+
+```bash
+python -m pip install black-box-revelations
+```
+
+С поддержкой LLM:
+
+```bash
+python -m pip install "black-box-revelations[llm]"
+```
+
+### Установка из исходников
+
+Из корня репозитория:
 
 ```bash
 pip install -e .
