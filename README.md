@@ -280,6 +280,10 @@ df_did = make_example_dataframe("difference_in_differences")
 
 ## Большие таблицы
 
+При автопоиске прогнозный буфер учитывается для 150–500 000 строк.
+Для отключённого прогноза передайте планировщику `full_prediction=False`,
+для явного расчёта на большой таблице — `True`.
+
 ```python
 from black_box_revelations import plan_resources, reveal_dataframe
 
@@ -315,6 +319,10 @@ PSM по-прежнему отложен: расчёт вероятностей 
 Оставляйте запас. Режим не меняет лимиты загрузки локального Web UI.
 
 ## Прогнозная неопределённость (опционально)
+
+Без пакета автопоиск оставит подсказку в `prediction_search` без пустой вкладки.
+Для `ConformalConfig` и `auto_full` причина недоступности видна во вкладке.
+Пропуски идентификаторов останавливают автопоиск, но не основной анализ.
 
 Из корня проекта установите `python -m pip install ".[conformal]"`.
 Теперь достаточно `report = reveal_dataframe(df)`. До профилирования и LLM
@@ -386,6 +394,7 @@ print(report["predictive_uncertainty"])
 - [CHANGELOG.md](CHANGELOG.md) - история изменений.
 - [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md) - релизная заметка для версии `0.2.0`.
 - [docs/releases/v0.2.1.md](docs/releases/v0.2.1.md) - быстрый reliability/UX fix с progress-логом и LLM preflight.
+- [Версия 0.3.0](docs/releases/v0.3.0.md) - прогнозная неопределённость, большие таблицы и изменения при обновлении.
 - [docs/releases/v0.2.2.md](docs/releases/v0.2.2.md) - hardening после строгого ревью: LLM-boundary, IV/DiD публикация результатов и release gates.
 - [CONTRIBUTING.md](CONTRIBUTING.md) - правила contribution и контракт нового метода.
 

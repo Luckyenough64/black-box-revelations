@@ -30,7 +30,7 @@ import black_box_revelations_semantics as _semantics_module
 import black_box_revelations_survival as _survival_module
 from black_box_revelations_table_ops import safe_value_counts as _safe_value_counts
 from dataclasses import asdict as _conformal_dict
-from black_box_revelations_conformal import ConformalConfig, discover_prediction, evaluate_conformal, prediction_gate
+from black_box_revelations_conformal import ConformalConfig, ConformalResult, discover_prediction, evaluate_conformal, prediction_gate
 from black_box_revelations_resources import measure, plan_resources
 from black_box_revelations_common import (
     CAUSAL_HEURISTIC_THRESHOLDS,
@@ -91,7 +91,7 @@ from black_box_revelations_stats import (
 )
 from black_box_revelations_llm import LLMProvider, OpenAICompatibleProvider
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -264,7 +264,9 @@ def reveal_dataframe(
         )
     resources = plan_resources(df, large_data=large_data, memory_budget_mb=memory_budget_mb,
                                confirmatory=normalized_context.analysis_mode == "confirmatory",
-                               full_prediction=conformal == "auto_full" or isinstance(conformal, ConformalConfig))
+                               full_prediction=(None if conformal == "auto" else
+                                                isinstance(conformal, ConformalConfig) or
+                                                (conformal == "auto_full" and normalized_context.analysis_mode != "confirmatory")))
     _emit_progress(emit, "resources", f"Режим {resources['mode']}, оценка памяти: {resources['estimated_mib']} МиБ.")
     if resources["over_budget"]:
         raise MemoryError(f"Оценка {resources['estimated_mib']} МиБ превышает бюджет {memory_budget_mb} МиБ.")
@@ -279,22 +281,35 @@ def reveal_dataframe(
         if normalized_context.analysis_mode != "confirmatory":
             if allow_large:
                 _emit_progress(emit, "conformal_full", f"Автопоиск на всех строках ({len(df):,}). Возможен высокий расход памяти и времени.")
-            prediction_df, conformal, strategy = discover_prediction(
-                df, entity=normalized_context.entity, time=normalized_context.time,
-                outcome=normalized_context.outcome, allow_large=allow_large,
-            )
+            try:
+                prediction_df, conformal, strategy = discover_prediction(
+                    df, entity=normalized_context.entity, time=normalized_context.time,
+                    outcome=normalized_context.outcome, allow_large=allow_large,
+                )
+            except (TypeError, ValueError, ArithmeticError, IndexError, KeyError, RuntimeError):
+                strategy = "Автопоиск остановлен. Проверьте типы признаков и ключи разбиения."
             if conformal is None:
                 _emit_progress(emit, "conformal_skip", strategy)
     if conformal is not None:
         if not isinstance(conformal, ConformalConfig):
             raise ValueError("conformal: ожидается 'auto', 'auto_full', ConformalConfig или None.")
         _emit_progress(emit, "conformal", "Проверяю покрытие прогнозов на отложенных данных.")
-        prediction = measure(resources, "Conformal", evaluate_conformal, prediction_df, conformal)
+        if conformal.task not in ("regression", "binary", "auto") or not 0 < conformal.alpha < 1:
+            raise ValueError("Ожидаются auto, regression или binary и 0 < alpha < 1.")
+        try:
+            prediction = measure(resources, "Conformal", evaluate_conformal, prediction_df, conformal)
+        except (ImportError, OSError, RuntimeError, IndexError, KeyError, ValueError, TypeError, ArithmeticError):
+            prediction = ConformalResult("blocked", "conformal", 1 - conformal.alpha,
+                                         blocking_reasons=("Ошибка прогнозного расчёта. Проверьте данные и версии зависимостей.",))
         gate = prediction_gate(prediction)
         uncertainty = {"status": prediction.status, "governance": gate, "outcome": conformal.outcome,
                        "features": list(conformal.features), "split_strategy": strategy, "automatic": automatic}
         if gate["publication"] != "hidden":
             uncertainty.update(_conformal_dict(prediction))
+        if automatic and not allow_large and prediction.status == "unavailable":
+            strategy = gate["reason"]
+            uncertainty = None
+            _emit_progress(emit, "conformal_skip", strategy)
     del prediction_df
     _emit_progress(emit, "profile", "Строю профиль колонок и безопасные агрегаты.")
     profile = _build_profile(df, descriptions, check_duplicates=resources["duplicate_check"])

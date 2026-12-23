@@ -29,6 +29,8 @@ def test_large_plan_controls_execution(monkeypatch):
     report = bbr.reveal_dataframe(df, large_data="bounded", conformal=None)
     assert report["resource_plan"]["rows"] == len(df)
     assert "Ресурсы анализа" in report["html"]
+    assert '<section class="band report-section"><h2>Ресурсы анализа' in report["html"]
+    assert '<details class="compact-details"><summary>Время и память методов' in report["html"]
     row = next(r for r in report["method_safety_matrix"] if r["method"] == "Propensity Score Matching")
     assert row["decision"] == "blocked" and row["resource_blocked"]
     assert list(df) == ["x", "target"]

@@ -379,3 +379,6 @@ def test_readme_has_public_github_entry_points() -> None:
         "CONTRIBUTING.md",
     ):
         assert marker in readme
+def test_english_readme_manifest():
+    assert "include README.en.md" in (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+    assert (ROOT / "README.en.md").is_file()

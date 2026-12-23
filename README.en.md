@@ -58,6 +58,10 @@ a provider. Treat generated reports as sensitive.
 
 ## Predictive uncertainty
 
+Missing optional packages produce a prediction_search hint instead of an empty
+tab in default mode. Explicit configurations and auto_full retain diagnostics.
+Missing entity IDs stop automatic prediction without aborting exploration.
+
 Install `python -m pip install -e ".[conformal]"`. By default, reveal_dataframe(df)
 tries one training-only task before exploration (150–500,000 rows).
 For larger inputs, pass `conformal="auto_full"` to accept higher memory and
@@ -88,6 +92,9 @@ Optional segment labels are printed for groups of at least 30 test rows.
 The exploratory report sees all rows: never use it to tune this evaluation.
 
 ## Large tables
+
+The default plan includes prediction buffers for 150–500,000 rows.
+Pass full_prediction=False for disabled prediction or True for explicit full prediction.
 
 Use `from black_box_revelations import plan_resources` and inspect
 `plan_resources(df, memory_budget_mb=8192)` before running. Pass the same budget

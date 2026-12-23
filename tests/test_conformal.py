@@ -36,11 +36,47 @@ def test_auto_time():
 
 
 def test_default_search():
+    pytest.importorskip("pyconformal")
+    pytest.importorskip("sklearn")
     df = noisy_sample().rename(columns={"y": "target"})
     result = reveal_dataframe(df)["predictive_uncertainty"]
     assert result["features"] == ["x"]
     assert result["outcome"] == "target"
     assert "predictive_uncertainty" not in reveal_dataframe(df, conformal=None)
+
+
+@pytest.mark.parametrize("ids", [[None]*300, [None]+list(range(299)), [1]*300,
+                                 [[1]]*300, [0]*298+[1, 2]])
+def test_invalid_entities(ids):
+    from black_box_revelations_conformal import discover_prediction
+    df = noisy_sample().assign(user_id=ids)
+    assert discover_prediction(df)[1] is None
+
+
+def test_missing_auto_backend(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyconformal", None)
+    report = reveal_dataframe(noisy_sample())
+    assert "predictive_uncertainty" not in report
+    assert "conformal" in report["prediction_search"]
+    assert 'data-report-tab="prediction"' not in report["html"]
+
+
+def test_auto_memory_budget():
+    from black_box_revelations import plan_resources
+    df = pd.DataFrame({"x": np.arange(450000), "target": np.zeros(450000)})
+    assert plan_resources(df, memory_budget_mb=100)["over_budget"]
+    with pytest.raises(MemoryError):
+        reveal_dataframe(df, memory_budget_mb=100)
+
+
+def test_isolated_prediction_failure(monkeypatch):
+    import black_box_revelations as bbr
+    def broken(*args):
+        raise RuntimeError("PRIVATE_DIAGNOSTIC")
+    monkeypatch.setattr(bbr, "evaluate_conformal", broken)
+    report = reveal_dataframe(noisy_sample())
+    assert "PRIVATE_DIAGNOSTIC" not in str(report)
+    assert report["predictive_uncertainty"]["governance"]["publication"] == "hidden"
 
 
 def test_large_auto_requires_confirmation(monkeypatch):
@@ -73,6 +109,7 @@ def test_optional_backend(monkeypatch):
     cfg = ConformalConfig("regression", "y", ("x",), "part")
     report = reveal_dataframe(sample(), conformal=cfg)
     assert report["predictive_uncertainty"]["status"] == "unavailable"
+    assert '<section class="band report-section"><h2>Прогнозная неопределённость' in report["html"]
     assert report["predictive_uncertainty"]["governance"]["publication"] == "hidden"
     assert "observed_coverage" not in report["predictive_uncertainty"]
 

@@ -64,6 +64,10 @@ def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=Non
         return skip("Уточните единицу наблюдения и время в research_context.")
     entity = entity or next(iter(ids), None)
     time = time or next(iter(dates), None)
+    if entity and (entity not in df or df[entity].isna().any()):
+        return skip("Для разбиения нужны заполненные идентификаторы объектов.")
+    if time and time not in df:
+        return skip("Колонка времени не найдена.")
     split = "__bbr_part"
     while split in df:
         split += "_"
@@ -94,7 +98,7 @@ def discover_prediction(df: pd.DataFrame, *, entity=None, time=None, outcome=Non
             units = df[entity]
             if units.isna().any() or pd.Series(labels).groupby(units.to_numpy()).nunique().gt(1).any():
                 return skip("Есть пропуски ID или пересечение объектов между периодами.")
-    except (ValueError, TypeError, OverflowError):
+    except (ValueError, TypeError, OverflowError, IndexError):
         return skip("Не удалось безопасно разделить данные по ключам.")
 
     train = labels == "train"

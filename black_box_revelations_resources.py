@@ -5,10 +5,11 @@ import math
 import threading
 import time
 import pandas as pd
+from black_box_revelations_conformal import AUTO_ROW_LIMIT
 
 
 def plan_resources(df: pd.DataFrame, *, large_data="auto", memory_budget_mb=None,
-                   confirmatory=False, full_prediction=False) -> dict:
+                   confirmatory=False, full_prediction=None) -> dict:
     """Грубая оценка рабочего набора в МиБ, не верхняя граница RSS."""
     if large_data not in ("auto", "bounded", "full"):
         raise ValueError("large_data: auto, bounded или full.")
@@ -24,6 +25,8 @@ def plan_resources(df: pd.DataFrame, *, large_data="auto", memory_budget_mb=None
     # Хеширование, маски и копии числовых блоков; объекты Python учтены без содержимого.
     scratch = n * (128 + 8 * min(p, 32))
     corr = min(n, 100_000) * p * 48 + p * p * 32
+    if full_prediction is None:
+        full_prediction = not confirmatory and 150 <= n <= AUTO_ROW_LIMIT
     prediction = n * 320 if full_prediction else 0
     estimate = math.ceil((source + max(scratch, corr, prediction, 0 if bounded else source * 3)) / 2**20)
     deferred = {}

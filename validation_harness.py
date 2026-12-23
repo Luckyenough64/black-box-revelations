@@ -1933,6 +1933,12 @@ def run_scaling_validation(seed=20260615):
     errors = y - x @ beta
     scores = x * errors[:, None]
     ok = np.allclose(beta, _block_lstsq(x, y, block_size=19), atol=1e-10, rtol=1e-10)
+    ok &= _block_lstsq(x[:, [0, 1, 1]], y, block_size=19) is None
+    # Проверяем переход через реальную границу блока, включая хвост из одной строки.
+    large_x = np.resize(x, (65537, 3))
+    large_y = np.resize(y, 65537)
+    ok &= np.allclose(_block_lstsq(large_x, large_y),
+                      np.linalg.lstsq(large_x, large_y, rcond=None)[0], atol=1e-10, rtol=1e-10)
     for groups in (None, pd.Series(np.arange(n) % 40)):
         fit = _fit_ols_specification(y, x, ["a", "b", "c"], clusters=groups)
         if groups is None:
@@ -1948,6 +1954,8 @@ def run_scaling_validation(seed=20260615):
     km = _kaplan_meier_rows(pd.Series(t), pd.Series(d))
     survival = 1.
     km_ok = len(km) == 12
+    tied = _kaplan_meier_rows(pd.Series([1, 1, 2, 3]), pd.Series([1, 0, 0, 1]))
+    km_ok &= [(r["at_risk"], r["survival"]) for r in tied] == [(4, 0.75), (1, 0.0)]
     for row, time in zip(km, np.unique(t[d == 1])):
         risk = int((t >= time).sum())
         events = int(d[t == time].sum())
@@ -1999,6 +2007,9 @@ def run_scaling_validation(seed=20260615):
     })
     scores_ok = prepared is not None and prepared["converged"] and np.allclose(
         prepared["work"]["_propensity"], 1 / (1 + np.exp(-x @ ref)), atol=1e-9, rtol=1e-9)
+    weights = np.geomspace(1e-6, 0.25, len(large_y))
+    direct = np.linalg.lstsq(large_x * np.sqrt(weights[:, None]), large_y * np.sqrt(weights), rcond=None)[0]
+    scores_ok &= np.allclose(_block_lstsq(large_x, large_y, weights), direct, atol=1e-10, rtol=1e-10)
     return {"OLS": bool(ok), "KM": bool(km_ok), "Cox": bool(cox_ok),
             "Propensity": bool(scores_ok and np.allclose(actual, ref, atol=1e-10, rtol=1e-10))}
 

@@ -88,7 +88,7 @@ def _prediction_html(value, summary=False):
                  f'<p>{escape(value["guarantee_scope"])}</p>')
         if value["segments"]:
             body += '<h3>Сегменты от 30 наблюдений</h3>' + _result_table_html(list(value["segments"]))
-    return "<section>" + body + "</section>"
+    return body if summary else '<section class="band report-section">' + body + "</section>"
 
 
 def _tabbed_section(tab: str, html: str) -> str:
@@ -263,15 +263,15 @@ def format_html_report(
         _metric("Временных", summary["time_columns"]),
         "</section>",
         _report_nav_html("predictive_uncertainty" in report),
-        _tabbed_section("data", "<details><summary>Время и память методов</summary>"
+        _tabbed_section("data", '<section class="band report-section"><details class="compact-details"><summary>Время и память методов</summary>'
                        "<p>RSS всего процесса с шагом около 50 мс. Короткие пики могут быть пропущены. "
                        "Без psutil доступно только время. Повторы относятся к разным постановкам.</p>"
                        + _result_table_html([
                            {"Метод": r["method"], "Секунды": r["seconds"],
                             "Пик RSS, МиБ": r["process_peak_mib"], "Прирост до пика, МиБ": r["rss_growth_mib"]}
                            for r in report["resource_plan"]["measurements"] if r["status"] != "not_applicable"
-                       ]) + "</details>") if report.get("resource_plan", {}).get("measurements") else "",
-        _tabbed_section("data", "<section><h2>Ресурсы анализа</h2>"
+                       ]) + "</details></section>") if report.get("resource_plan", {}).get("measurements") else "",
+        _tabbed_section("data", '<section class="band report-section"><h2>Ресурсы анализа</h2>'
                         f"<p>Оценка памяти: {report['resource_plan']['estimated_mib']} МиБ. "
                         "Полный профиль без проверки дублей. Альтернативные постановки не запускались. "
                         "Корреляции и разведочные регрессии: до 100 000 строк. "
