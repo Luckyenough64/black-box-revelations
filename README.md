@@ -54,6 +54,10 @@ Black Box Revelations не является causal oracle, AutoML-системо
 
 ## Установка
 
+В английских диагностиках **failed** означает провал выполненной проверки,
+а **not checked** означает, что проверку не проводили. Неизвестный статус
+не подтверждает прохождение проверки.
+
 Из [PyPI](https://pypi.org/project/black-box-revelations/) для Python 3.10 и новее:
 
 ```bash

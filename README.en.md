@@ -14,6 +14,9 @@ and causal candidates. A regression coefficient alone does not establish causali
 
 ## Quick start
 
+In diagnostics, **failed** means a check was run and failed. **Not checked**
+means it was not run. An unknown status is not evidence that a check passed.
+
 HTML defaults to Russian. Set `language="en"` for English using the same layout.
 Built-in labels are localized offline. Code, data and unmatched phrases may retain
 their original language. When enabled, the LLM is asked for English narratives.
